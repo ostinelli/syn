@@ -265,8 +265,16 @@ handle_call({'3.5', subcluster_nodes}, _From, #state{
     Nodes = maps:keys(NodesMap),
     {reply, Nodes, State};
 
-handle_call(Request, From, #state{handler = Handler} = State) ->
-    Handler:handle_call(Request, From, State).
+handle_call(Request, {CallerPid, _} = From, #state{handler = Handler} = State) ->
+    case other_version(Request) of
+        undefined ->
+            Handler:handle_call(Request, From, State);
+
+        Version ->
+            %% `undefined` is what a caller gets from a node it doesn't sync with (see call_ordered/4)
+            log_other_version(Version, node(CallerPid), State),
+            {reply, undefined, State}
+    end.
 
 %% ----------------------------------------------------------------------------------------------------------
 %% Cast messages
@@ -380,7 +388,14 @@ handle_info({nodeup, RemoteNode}, #state{
     {noreply, send_discover(RemoteNode, State)};
 
 handle_info(Info, #state{handler = Handler} = State) ->
-    Handler:handle_info(Info, State).
+    case other_version(Info) of
+        undefined ->
+            Handler:handle_info(Info, State);
+
+        Version ->
+            log_other_version(Version, sender_node(Info), State),
+            {noreply, State}
+    end.
 
 %% ----------------------------------------------------------------------------------------------------------
 %% Continue messages
@@ -428,6 +443,35 @@ code_change(_OldVsn, State, _Extra) ->
 -spec get_process_name_for_scope(Handler :: module(), Scope :: atom()) -> ProcessName :: atom() | undefined.
 get_process_name_for_scope(Handler, Scope) ->
     syn_backbone:get_process_name({Handler, Scope}).
+
+%% the protocol version of a message of Syn that isn't of this one's, or undefined: nodes running another version of the
+%% protocol aren't synced with, and what they send is ignored
+-spec other_version(Message :: term()) -> Version :: atom() | undefined.
+other_version(Message) when is_tuple(Message), tuple_size(Message) >= 2, is_atom(element(1, Message)),
+                            element(1, Message) =/= '3.5' ->
+    Version = element(1, Message),
+    case re:run(atom_to_list(Version), "^[0-9]+\\.[0-9]+$", [{capture, none}]) of
+        match -> Version;
+        nomatch -> undefined
+    end;
+other_version(_) ->
+    undefined.
+
+%% the node a message of another version comes from: the one of the first process it carries, which is the scope
+%% process that sent it or the process it is about
+-spec sender_node(Message :: tuple()) -> node() | undefined.
+sender_node(Message) ->
+    case [Pid || Pid <- tuple_to_list(Message), is_pid(Pid)] of
+        [Pid | _] -> node(Pid);
+        [] -> undefined
+    end.
+
+%% says why the two nodes don't share data, since nothing else tells: each one works, with its own registry and groups
+-spec log_other_version(Version :: atom(), Node :: node() | undefined, #state{}) -> any().
+log_other_version(Version, Node, #state{handler_log_name = HandlerLogName, scope = Scope}) ->
+    ?LOG_WARNING(#{handler => HandlerLogName, scope => Scope,
+                   event => incompatible_version, from => Node, version => Version, local_version => '3.5',
+                   note => "ignored: nodes running another version of Syn's protocol are not synced with"}).
 
 %% the calling process is a scope process, i.e. code running in a callback
 -spec is_scope_process() -> boolean().

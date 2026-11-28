@@ -67,6 +67,7 @@
 -export([on_process_registered/5, on_process_unregistered/5]).
 -export([on_registry_process_updated/5, on_registry_process_updated/6]).
 -export([resolve_registry_conflict/4]).
+-export([log/2]).
 -include_lib("syn/src/syn.hrl").
 
 all() -> [conflict_normal, conflict_second_split, conflict_skew, conflict_refresh_livelock, conflict_tie,
@@ -742,6 +743,7 @@ messages_from_another_version_ignored(Config) ->
     A = proplists:get_value(a, Config),
     Old = pid(A), P = pid(A), Time = erlang:system_time(),
     Registry = scope(node(), syn_registry), Pg = scope(node(), syn_pg),
+    ok = logger:add_handler(protocol_versions, ?MODULE, #{config => #{test => self()}}),
     RegistryNodes = (sys:get_state(Registry))#state.nodes_map,
     PgNodes = (sys:get_state(Pg))#state.nodes_map,
     Registry ! {'3.0', discover, Old},
@@ -755,7 +757,17 @@ messages_from_another_version_ignored(Config) ->
     RegistryNodes = (sys:get_state(Registry))#state.nodes_map,
     PgNodes = (sys:get_state(Pg))#state.nodes_map,
     undefined = syn:lookup(protocol, x), undefined = syn:lookup(protocol, y), undefined = syn:lookup(protocol, z),
-    [] = syn:members(protocol, g).
+    [] = syn:members(protocol, g),
+    %% each of them is logged with the version and the node it comes from
+    ok = logger:remove_handler(protocol_versions),
+    Logged = [{Handler, From} || {logged, #{handler := Handler, scope := protocol, from := From, version := '3.0'}} <- collect()],
+    %% three messages each about processes of A, and the two calls made from this node
+    Expected = lists:sort([{pg, A}, {pg, A}, {pg, A}, {registry, A}, {registry, A}, {registry, A},
+                           {registry, node()}, {registry, node()}]),
+    Expected = lists:sort(Logged).
+%% logger handler: passes the reports of messages from another version to the test
+log(#{msg := {report, #{event := incompatible_version} = Report}}, #{config := #{test := Test}}) -> Test ! {logged, Report};
+log(_, _) -> ok.
 
 %% a node that connects without running the scope never answers the request for its data: once it goes, the scope
 %% processes stop waiting for that answer, so short-lived nodes don't pile up
