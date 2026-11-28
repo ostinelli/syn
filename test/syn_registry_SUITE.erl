@@ -1601,6 +1601,16 @@ three_nodes_update(Config) ->
     ok = syn:register(scope_all, "my-proc", Pid, {recipient, TestPid, 10}),
     ok = rpc:call(SlaveNode1, syn, register, [scope_all, "my-proc", Pid, {recipient, TestPid, 10}]),
 
+    %% the registration reaches every node before the handlers are set, so that they only get what comes after
+    syn_test_suite_helper:assert_wait(
+        {Pid, {recipient, TestPid, 10}},
+        fun() -> rpc:call(SlaveNode1, syn, lookup, [scope_all, "my-proc"]) end
+    ),
+    syn_test_suite_helper:assert_wait(
+        {Pid, {recipient, TestPid, 10}},
+        fun() -> rpc:call(SlaveNode2, syn, lookup, [scope_all, "my-proc"]) end
+    ),
+
     %% add custom handler for resolution (using method call)
     syn:set_event_handler(syn_test_event_handler_callbacks),
     rpc:call(SlaveNode1, syn, set_event_handler, [syn_test_event_handler_callbacks]),
