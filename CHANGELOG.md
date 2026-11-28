@@ -44,3 +44,86 @@ version.
   nodes send each other.
 * When a scope process restarts, the other nodes drop the data of the old one as soon as the new one contacts them.
 * Tested on OTP 27, 28 and 29.
+
+## 3.4.2 (2026-06-22)
+
+### Fixed
+* When two nodes sync, a node drops the entries it had from the other node that the other node doesn't hold anymore,
+  in the registry and in process groups. The callbacks for them get the reason
+  `{syn_remote_scope_node_up, Scope, Node}`.
+
+## 3.4.1 (2026-03-22)
+
+### Fixed
+* `update_registry/3` returns `{error, undefined}` for a name that isn't registered on the process' node. It returned
+  a value in another format.
+* When two registrations in conflict have the same time, the default resolution keeps the same process on both
+  nodes.
+* A scope process logs and ignores a cast it doesn't know, instead of crashing.
+* When `syn_backbone` crashes, the scope processes restart after it, since they depend on its tables.
+* Corrections to specs and to the documentation.
+
+### Changed
+* Broadcasts to the other nodes build a smaller message.
+
+## 3.4.0 (2026-02-13)
+
+### Fixed
+* `lookup/2` doesn't return a process of the local node that died and whose entry isn't removed yet
+  ([#48](https://github.com/ostinelli/syn/issues/48), [#83](https://github.com/ostinelli/syn/pull/83)).
+* A node could keep an entry for a process that had died while the two nodes were syncing. The data a node sends when
+  syncing and the changes that follow go through the same process, so that they arrive in the order they were sent
+  ([#87](https://github.com/ostinelli/syn/pull/87)).
+* A node could keep an entry for a process that lost a conflict during a sync. The node whose process loses tells the
+  other nodes. Found by Graham Hay with a TLA+ model.
+* Corrections to specs ([#77](https://github.com/ostinelli/syn/pull/77),
+  [#79](https://github.com/ostinelli/syn/pull/79)) and to the documentation
+  ([#82](https://github.com/ostinelli/syn/pull/82)).
+
+### Changed
+* Logs go through Erlang's `logger`, as reports.
+
+### Added
+* Property tests for the registry and for process groups, and a TLA+ model of the registry in `test/tla`.
+
+## 3.3.0 (2022-04-19)
+
+### Added
+* The callbacks `on_registry_process_updated/6` and `on_group_process_updated/6`, which also get the previous
+  metadata.
+
+## 3.2.2 (2022-02-23)
+
+### Added
+* `member_count/2`, `member_count/3` and `local_member_count/2`
+  ([#69](https://github.com/ostinelli/syn/pull/69)).
+
+## 3.2.1 (2022-01-08)
+
+### Added
+* Via tuples can carry metadata ([#68](https://github.com/ostinelli/syn/pull/68)).
+
+### Fixed
+* Registering a process again with the same metadata returns `ok`. It failed with a missing clause.
+* An error in the function passed to `update_registry/3` or `update_member/4` is raised in the calling process.
+* The update callbacks aren't called when the update doesn't change the metadata.
+
+## 3.2.0 (2021-12-18)
+
+### Added
+* `update_registry/3` and `update_member/4`, to update the metadata of a registered process or of a group member with
+  a function.
+* `member/3`.
+
+## 3.1.0 (2021-12-10)
+
+### Added
+* The `strict_mode` option. See [Options](OPTIONS.md).
+
+## 3.0.1 (2021-11-01)
+
+### Fixed
+* The specs of the registry callbacks.
+
+## 3.0.0 (2021-10-24)
+First v3 commit.
