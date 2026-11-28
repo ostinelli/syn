@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.5.0
+## 3.5.0 (2026-11-28)
 
 ### Upgrading
 Syn 3.5 nodes don't sync with nodes running Syn 3.4 or earlier. A cluster that runs both versions behaves as two
