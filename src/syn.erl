@@ -47,8 +47,8 @@
 %% <li>An `error({invalid_scope, Scope})' if the local node has not been added to the specified Scope.</li>
 %% <li>An `error({invalid_remote_scope, Scope, RemoteNode})' if the Pid passed in as variable is running on a
 %% node that has not been added to the specified Scope, if the remote scope process is temporarily down, or if that
-%% node runs a version of Syn that this one doesn't sync with (see "Running different versions together" in the
-%% README).</li>
+%% node runs a version of Syn that this one doesn't sync with (see "Upgrading to 3.5 from an earlier version" in
+%% the README).</li>
 %% </ul>
 %% @end
 %% ===================================================================

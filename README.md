@@ -105,20 +105,6 @@ Ensure that `syn` is started with your application, for example by adding it in 
 ]}.
 ```
 
-### Running different versions together
-Nodes sync only with nodes running the same version of Syn's protocol: a node running Syn 3.5 and a node running an
-earlier version ignore each other's messages, so a cluster with both splits into one group per version, each with its
-own registry and process groups:
-
-* a name can be registered once in each group, so two processes can hold it at the same time, until the nodes of one
-  of the versions stop and their registrations go with them;
-* a call for a process on a node running the other version fails: on a 3.5 node it raises
-  `{invalid_remote_scope, Scope, Node}`;
-* each node logs a warning for every message it gets from the other version.
-
-Upgrade all the nodes of a cluster together: stop them all and start them with the new version, or start the new
-version as a separate cluster (for example with another cookie) and move the traffic to it.
-
 ## Quickstart
 
 ### Registry
@@ -202,6 +188,24 @@ true
 Shell got "hello lombardy!"
 ok
 ```
+
+## ⚠️ Upgrading to 3.5 from an earlier version
+Syn 3.5 nodes don't sync with nodes running Syn 3.4 or earlier. The two versions ignore each other's messages.
+
+A cluster that runs both versions behaves as two separate clusters, one per version. Each has its own registry and
+its own process groups. While both versions run:
+
+* The same name can be registered once on each side, so two processes can hold it at the same time. Syn doesn't
+  resolve this conflict. It ends when the nodes of one version stop.
+* A process group only has the members of its own side, and a message published to it only reaches those.
+* A call for a process on a node of the other version fails. On a 3.5 node it raises
+  `{invalid_remote_scope, Scope, Node}`. On an older node the calling process exits with `{case_clause, undefined}`.
+* Each node logs a warning for every message it gets from the other version. On a 3.5 node the warning has the event
+  `incompatible_version`, with the version and the node the message comes from.
+* [`syn:subcluster_nodes/2`](https://hexdocs.pm/syn/syn.html#subcluster_nodes/2) only lists the nodes of the same
+  version.
+
+The [changelog](CHANGELOG.md) lists what else differs from 3.4.
 
 ## Contributing
 So you want to contribute? That's great! Please follow the guidelines below. It will make it easier to get merged in.
