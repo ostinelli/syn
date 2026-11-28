@@ -69,7 +69,7 @@ Add it to your deps:
 
 ```elixir
 defp deps do
-  [{:syn, "~> 3.4"}]
+  [{:syn, "~> 3.5"}]
 end
 ```
 
@@ -78,14 +78,14 @@ If you're using [rebar3](https://github.com/erlang/rebar3), add `syn` as a depen
 
 ```erlang
 {deps, [
-  {syn, {git, "git://github.com/ostinelli/syn.git", {tag, "3.4.2"}}}
+  {syn, {git, "git://github.com/ostinelli/syn.git", {tag, "3.5.0"}}}
 ]}.
 ```
 Or, if you're using [Hex.pm](https://hex.pm/) as package manager (with the [rebar3_hex](https://github.com/hexpm/rebar3_hex) plugin):
 
 ```erlang
 {deps, [
-  {syn, "3.4.2"}
+  {syn, "3.5.0"}
 ]}.
 ```
 
@@ -188,6 +188,24 @@ true
 Shell got "hello lombardy!"
 ok
 ```
+
+## ⚠️ Upgrading to 3.5 from an earlier version
+Syn 3.5 nodes don't sync with nodes running Syn 3.4 or earlier. The two versions ignore each other's messages.
+
+A cluster that runs both versions behaves as two separate clusters, one per version. Each has its own registry and
+its own process groups. While both versions run:
+
+* The same name can be registered once on each side, so two processes can hold it at the same time. Syn doesn't
+  resolve this conflict. It ends when the nodes of one version stop.
+* A process group only has the members of its own side, and a message published to it only reaches those.
+* A call for a process on a node of the other version fails. On a 3.5 node it raises
+  `{invalid_remote_scope, Scope, Node}`. On an older node the calling process exits with `{case_clause, undefined}`.
+* Each node logs a warning for every message it gets from the other version. On a 3.5 node the warning has the event
+  `incompatible_version`, with the version and the node the message comes from.
+* [`syn:subcluster_nodes/2`](https://hexdocs.pm/syn/syn.html#subcluster_nodes/2) only lists the nodes of the same
+  version.
+
+The [changelog](CHANGELOG.md) lists what else differs from 3.4.
 
 ## Contributing
 So you want to contribute? That's great! Please follow the guidelines below. It will make it easier to get merged in.
