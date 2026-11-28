@@ -47,6 +47,7 @@
     local_update_withdraw/1,
     late_down_after_resync/1,
     snapshot_aside_and_fences/1,
+    purge_with_and_without_aside/1,
     restart_claims/1,
     ordered_adoption_fetches_snapshot/1,
     late_old_incarnation_recovers/1,
@@ -72,7 +73,7 @@ all() -> [conflict_normal, conflict_second_split, conflict_skew, conflict_refres
           three_owners_challenger_cut_off, three_owners_challenger_unregistered,
           discovery_incarnation_registry, discovery_incarnation_pg,
           ordered_update_withdraw, scope_update_withdraw, local_update_withdraw,
-          late_down_after_resync, snapshot_aside_and_fences, restart_claims,
+          late_down_after_resync, snapshot_aside_and_fences, purge_with_and_without_aside, restart_claims,
           ordered_adoption_fetches_snapshot,
           late_old_incarnation_recovers, disconnected_handshakes_ignored,
           killed_process_loses_both_names, unchanged_pairs_not_resolved, monitor_does_not_reconnect,
@@ -567,6 +568,43 @@ read_aside(Local) ->
         put(protocol_aside, ets:tab2list(maps:get(aside, St#state.handler_state))), St end),
     {dictionary, D} = rpc:call(node(Local), erlang, process_info, [Local, dictionary]),
     true = is_map(S#state.handler_state), proplists:get_value(protocol_aside, D).
+
+%% a node goes: while no name has a registration aside, all its entries are out of the tables by the time the first
+%% callback runs; while some name has one, its entries go one name at a time, and the registration aside takes the
+%% place of the one that went. A scope process of A that this node didn't know makes it drop what it had from A
+purge_with_and_without_aside(Config) ->
+    A = proplists:get_value(a, Config), B = proplists:get_value(b, Config),
+    PA = pid(A), PB = pid(B), Fake = pid(A),
+    SA = scope(A, syn_registry), SB = scope(B, syn_registry), Local = scope(node(), syn_registry),
+    Table = syn_backbone:get_table_name(syn_registry_by_name, protocol),
+    Down = {syn_remote_scope_node_down, protocol, A},
+    KnowsA = fun() -> maps:get(A, (sys:get_state(Local))#state.nodes_map, undefined) end,
+    Purge = fun() ->
+        application:set_env(syn, protocol_purge_gate, self()), collect(),
+        Local ! {'3.5', discover, Fake},
+        receive {purge_blocked, Local} -> ok after 5000 -> ct:fail(no_purge) end,
+        Rows = ets:tab2list(Table),
+        Local ! protocol_continue,
+        %% A's own scope process answers, and this node knows it again
+        wait(fun() -> {SA, _} = KnowsA(), true end),
+        Rows
+    end,
+    syn:set_event_handler(syn_test_event_handler_protocol), application:set_env(syn, protocol_observer, self()),
+    %% nothing aside
+    Local ! {'3.5', ack_sync, SA, [{x, PA, a, 10}, {y, PA, a, 10}]},
+    _ = sys:get_state(Local), [] = read_aside(Local),
+    [] = Purge(),
+    [x, y] = lists:sort([Name || {unregistered, _, protocol, Name, P, a, Reason} <- collect(), P =:= PA, Reason =:= Down]),
+    undefined = view(node()), undefined = syn:lookup(protocol, y),
+    %% B's registration of x aside
+    Local ! {'3.5', ack_sync, SA, [{x, PA, a, 10}, {y, PA, a, 10}]},
+    Local ! {'3.5', ack_sync, SB, [{x, PB, b, 5}]},
+    _ = sys:get_state(Local), [{x, B, PB, b, 5}] = read_aside(Local), {PA, a} = view(node()), collect(),
+    [_] = [Name || {Name, P, _, _, _, _} <- Purge(), P =:= PA],
+    Events = collect(),
+    [x, y] = lists:sort([Name || {unregistered, _, protocol, Name, P, a, Reason} <- Events, P =:= PA, Reason =:= Down]),
+    [x] = [Name || {registered, _, protocol, Name, P, b, Reason} <- Events, P =:= PB, Reason =:= Down],
+    {PB, b} = view(node()), undefined = syn:lookup(protocol, y), [] = read_aside(Local).
 
 %% a scope process restart forgets the registrations set aside, keeps the node's own ones, and watches their
 %% processes once each

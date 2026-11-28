@@ -388,11 +388,29 @@ save_remote_data(RemoteNode, RegistryTuplesOfRemoteNode, #state{scope = Scope} =
     end, RegistryTuplesOfRemoteNode).
 
 -spec purge_local_data_for_node(Node :: node(), #state{}) -> any().
-purge_local_data_for_node(Node, #state{scope = Scope} = State) ->
+purge_local_data_for_node(Node, #state{
+    scope = Scope,
+    table_by_name = TableByName,
+    table_by_pid = TableByPid
+} = State) ->
     Reason = {syn_remote_scope_node_down, Scope, Node},
-    lists:foreach(fun({Name, Pid}) ->
-        drop_claim(Name, Pid, Reason, State)
-    end, claimed_by_node(Node, State)).
+    case ets:info(aside_table(State), size) of
+        0 ->
+            %% no name has a registration aside, which is the usual case: nothing can take the place of what the node
+            %% held, so its entries go in one pass over each table instead of one name at a time. As in show/5, an
+            %% entry is out of the tables when its callback runs
+            RegistryTuples = get_registry_tuples_for_node(Node, TableByName),
+            true = ets:match_delete(TableByName, {'_', '_', '_', '_', '_', Node}),
+            true = ets:match_delete(TableByPid, {'_', '_', '_', '_', '_', Node}),
+            lists:foreach(fun({Name, Pid, Meta, _Time}) ->
+                syn_event_handler:call_event_handler(on_process_unregistered, [Scope, Name, Pid, Meta, Reason])
+            end, RegistryTuples);
+
+        _ ->
+            lists:foreach(fun({Name, Pid}) ->
+                drop_claim(Name, Pid, Reason, State)
+            end, claimed_by_node(Node, State))
+    end.
 
 %% ===================================================================
 %% Internal
