@@ -23,6 +23,7 @@ Temporary Items
 .apdisk
 
 # project ignores
+.tool-versions
 _build
 erl_crash.dump
 *.beam
