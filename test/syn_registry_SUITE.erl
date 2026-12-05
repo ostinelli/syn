@@ -359,6 +359,10 @@ one_node_names_are_not_patterns(_Config) ->
         end, PlainNames)
     end, PatternNames),
     true = length(PlainNames) + length(PatternNames) =:= syn:registry_count(scope),
+    true = length(PlainNames) + length(PatternNames) =:= syn:registry_count(scope, node()),
+    lists:foreach(fun(NotANode) ->
+        {NotANode, 0} = {NotANode, syn:registry_count(scope, NotANode)}
+    end, ['_', '$1', 'not@anode']),
 
     lists:foreach(fun(Name) ->
         ok = syn:unregister(scope, Name),

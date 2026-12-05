@@ -195,9 +195,10 @@ count(Scope, Node) ->
             error({invalid_scope, Scope});
 
         TableByName ->
+            {NodeParam, Guards} = syn_backbone:node_match(Node, '$1'),
             ets:select_count(TableByName, [{
-                {'_', '_', '_', '_', '_', Node},
-                [],
+                {'_', '_', '_', '_', '_', NodeParam},
+                Guards,
                 [true]
             }])
     end.

@@ -21,6 +21,8 @@ Nodes running this version and nodes running 3.5.0 sync with each other.
 * Registering a process with a name that holds `'_'`, an atom that starts with `$`, or a map made the node lose
   track of the other names of the process that the pattern matched. Unregistering such a name removed these other
   names from the node without telling the other nodes, and could stop the node from noticing that the process died.
+* `member_count/3`, `group_count/2`, `group_names/2` and `registry_count/2` counted every node when the node given
+  was `'_'`. `member/3` takes a pid only.
 
 ## 3.5.0 (2026-11-28)
 

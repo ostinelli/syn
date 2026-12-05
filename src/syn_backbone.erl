@@ -34,6 +34,7 @@
 -export([save_process_name/2, get_process_name/1]).
 -export([is_strict_mode/0]).
 -export([is_exact_term/1]).
+-export([node_match/2]).
 
 %% gen_server callbacks
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
@@ -178,6 +179,15 @@ is_exact_term([Head | Tail]) -> is_exact_term(Head) andalso is_exact_term(Tail);
 is_exact_term([]) -> true;
 is_exact_term(Term) when is_reference(Term); is_port(Term) -> true;
 is_exact_term(_) -> false.
+
+%% What a match spec takes to select the entries of a node: the node for the head, and the guards to add.
+%% A node that the head would read as a pattern is compared in a guard, on the variable given for the head.
+-spec node_match(Node :: node(), Variable :: atom()) -> {NodeParam :: term(), Guards :: [tuple()]}.
+node_match(Node, Variable) ->
+    case is_exact_term(Node) of
+        true -> {Node, []};
+        false -> {Variable, [{'=:=', Variable, {const, Node}}]}
+    end.
 
 -spec is_exact_tuple(tuple(), non_neg_integer()) -> boolean().
 is_exact_tuple(_Tuple, 0) -> true;

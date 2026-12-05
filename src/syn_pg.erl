@@ -88,7 +88,7 @@ members(Scope, GroupName) ->
     do_get_members(Scope, GroupName, undefined, undefined).
 
 -spec member(Scope :: atom(), GroupName :: term(), pid()) -> {pid(), Meta :: term()} | undefined.
-member(Scope, GroupName, Pid) ->
+member(Scope, GroupName, Pid) when is_pid(Pid) ->
     case do_get_members(Scope, GroupName, Pid, undefined) of
         [] -> undefined;
         [Member] -> Member
@@ -96,13 +96,13 @@ member(Scope, GroupName, Pid) ->
 
 -spec member_count(Scope :: atom(), GroupName :: term()) -> non_neg_integer().
 member_count(Scope, GroupName) ->
-    do_member_count(Scope, GroupName, '_').
+    do_member_count(Scope, GroupName, {'_', []}).
 
 -spec member_count(Scope :: atom(), GroupName :: term(), Node :: node()) -> non_neg_integer().
 member_count(Scope, GroupName, Node) ->
-    do_member_count(Scope, GroupName, Node).
+    do_member_count(Scope, GroupName, syn_backbone:node_match(Node, '$2')).
 
-do_member_count(Scope, GroupName, NodeParam) ->
+do_member_count(Scope, GroupName, {NodeParam, Guards}) ->
     case syn_backbone:get_table_name(syn_pg_by_name, Scope) of
         undefined ->
             error({invalid_scope, Scope});
@@ -110,7 +110,7 @@ do_member_count(Scope, GroupName, NodeParam) ->
         TableByName ->
             ets:select_count(TableByName, [{
                 {{group_key(GroupName), '$1'}, '_', '_', '_', NodeParam},
-                [],
+                Guards,
                 [true]
             }])
     end.
@@ -223,22 +223,22 @@ leave(Scope, GroupName, Pid) ->
 
 -spec count(Scope :: atom()) -> non_neg_integer().
 count(Scope) ->
-    length(group_keys(Scope, '_')).
+    length(group_keys(Scope, {'_', []})).
 
 -spec count(Scope :: atom(), Node :: node()) -> non_neg_integer().
 count(Scope, Node) ->
-    length(group_keys(Scope, Node)).
+    length(group_keys(Scope, syn_backbone:node_match(Node, '$2'))).
 
 -spec group_names(Scope :: atom()) -> [GroupName :: term()].
 group_names(Scope) ->
-    group_names_of_keys(group_keys(Scope, '_')).
+    group_names_of_keys(group_keys(Scope, {'_', []})).
 
 -spec group_names(Scope :: atom(), Node :: node()) -> [GroupName :: term()].
 group_names(Scope, Node) ->
-    group_names_of_keys(group_keys(Scope, Node)).
+    group_names_of_keys(group_keys(Scope, syn_backbone:node_match(Node, '$2'))).
 
--spec group_keys(Scope :: atom(), Node :: node()) -> [GroupKey :: syn_pg_group_key()].
-group_keys(Scope, NodeParam) ->
+-spec group_keys(Scope :: atom(), {NodeParam :: term(), Guards :: [tuple()]}) -> [GroupKey :: syn_pg_group_key()].
+group_keys(Scope, {NodeParam, Guards}) ->
     case syn_backbone:get_table_name(syn_pg_by_name, Scope) of
         undefined ->
             error({invalid_scope, Scope});
@@ -246,7 +246,7 @@ group_keys(Scope, NodeParam) ->
         TableByName ->
             DuplicatedGroupKeys = ets:select(TableByName, [{
                 {{'$1', '_'}, '_', '_', '_', NodeParam},
-                [],
+                Guards,
                 ['$1']
             }]),
             lists:usort(DuplicatedGroupKeys)

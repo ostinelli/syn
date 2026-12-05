@@ -414,6 +414,16 @@ two_nodes_group_names_are_not_patterns(Config) ->
         [{PidOn1, meta}] = rpc:call(Node, syn, members, [scope_all, plain])
     end, [node(), SlaveNode1]),
 
+    %% neither are the node and the process asked for
+    lists:foreach(fun(NotANode) ->
+        {NotANode, 0} = {NotANode, syn:member_count(scope_all, plain, NotANode)},
+        {NotANode, 0} = {NotANode, syn:group_count(scope_all, NotANode)},
+        {NotANode, []} = {NotANode, syn:group_names(scope_all, NotANode)}
+    end, ['_', '$1', '$2', 'not@anode']),
+    lists:foreach(fun(NotAPid) ->
+        {NotAPid, {'EXIT', {function_clause, _}}} = {NotAPid, catch syn:member(scope_all, plain, NotAPid)}
+    end, ['_', '$2', '$3']),
+
     %% leaving one leaves the others
     ok = syn:leave(scope_all, '_', PatternPid),
     ok = syn:leave(scope_all, #{}, PatternPid),
