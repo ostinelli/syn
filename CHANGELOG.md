@@ -8,6 +8,13 @@ A 3.5.0 node keeps reading the group names that hold a float, `'_'`, an atom tha
 it did.
 Nodes running this version and nodes running 3.5.0 sync with each other.
 
+### Added
+* A Scope can have its own event handler module: `syn:add_node_to_scopes([{Scope, #{event_handler => Module}}])`, or
+  the same `{Scope, Options}` in the `scopes` configuration variable. Syn uses the module for all of the callbacks of
+  the Scope, conflict resolution included, in place of the module set for the node. A library that uses Syn can bring
+  the event handler of its own Scopes ([#91](https://github.com/ostinelli/syn/issues/91)). The `scopes` key of the
+  environment holds such a Scope as the `{Scope, Options}` tuple; `syn:node_scopes/0` returns its name.
+
 ### Fixed
 * Two calls to `add_node_to_scopes/1` at the same time could leave one of the Scopes out of the ones that Syn
   starts again after a restart of its supervisor. `add_node_to_scopes/1` raises an error for a Scope that doesn't

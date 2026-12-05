@@ -67,12 +67,15 @@
     Time :: integer()
 }.
 
+-type syn_scope_options() :: #{event_handler => module()}.
+
 %% records
 -record(state, {
     handler = undefined :: undefined | module(),
     handler_state :: term(),
     handler_log_name :: atom(),
     scope = undefined :: atom(),
+    event_handler = undefined :: undefined | module(),
     process_name :: atom(),
     nodes_map = #{} :: #{node() => {ScopePid :: pid(), MRef :: reference()}},
     asked = [] :: [node()],

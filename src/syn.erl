@@ -113,7 +113,7 @@ node_scopes() ->
 %% There are 2 ways to add a node to Scopes. One is by using this method, the other is to set the environment variable `syn'
 %% with the key `scopes'. In this latter case, you're probably best off using an application configuration file:
 %%
-%% You only need to add a node to a scope once. This method raises an error if a Scope doesn't start.
+%% You only need to add a node to a scope once.
 %% <h3>Elixir</h3>
 %% ```
 %% config :syn,
@@ -126,18 +126,51 @@ node_scopes() ->
 %% ]}
 %% '''
 %%
+%% <h2>Scope options</h2>
+%% A Scope can be given as `{Scope, Options}', where `Options' is a map, both to this method and in the `scopes' key.
+%%
+%% The option `event_handler' sets the {@link syn_event_handler} module of the Scope. Syn uses this module for all of
+%% the callbacks of the Scope, from its first event on, in place of the module of the node (see
+%% {@link set_event_handler/1}). A callback that the module doesn't export is skipped for the Scope, and without
+%% `resolve_registry_conflict/4' Syn resolves the conflicts of the Scope with its default rule. A library that uses
+%% Syn can this way bring the module of its own Scopes, whatever the module of the node is.
+%%
+%% The module has to be the same on every node of the Scope, as it is for the module of the node. It is set when the
+%% Scope starts and stays the same for as long as the Scope runs.
+%%
+%% This method raises an error if the options are not valid, if the module of `event_handler' can't be loaded, if
+%% the node is in the Scope with other options, or if the Scope doesn't start. With the same options, or with the name of the Scope alone, it does
+%% nothing for a Scope that the node is in. The Scopes are added in the order given, so the ones before a Scope that
+%% raises an error are added. Syn doesn't start if a Scope of the `scopes' key has options that are not valid, or is
+%% there twice.
+%% <h3>Elixir</h3>
+%% ```
+%% config :syn,
+%%   scopes: [:devices, {:users, %{event_handler: MyUsersEventHandler}}]
+%% '''
+%% <h3>Erlang</h3>
+%% ```
+%% {syn, [
+%%   {scopes, [devices, {users, #{event_handler => my_users_event_handler}}]}
+%% ]}
+%% '''
+%%
 %% <h2>Examples</h2>
 %% <h3>Elixir</h3>
 %% ```
 %% iex> :syn.add_node_to_scopes([:devices])
+%% :ok
+%% iex> :syn.add_node_to_scopes([{:users, %{event_handler: MyUsersEventHandler}}])
 %% :ok
 %% '''
 %% <h3>Erlang</h3>
 %% ```
 %% 1> syn:add_node_to_scopes([devices]).
 %% ok
+%% 2> syn:add_node_to_scopes([{users, #{event_handler => my_users_event_handler}}]).
+%% ok
 %% '''
--spec add_node_to_scopes(Scopes :: [atom()]) -> ok.
+-spec add_node_to_scopes(Scopes :: [atom() | {Scope :: atom(), Options :: #{event_handler => module()}}]) -> ok.
 add_node_to_scopes(Scopes) when is_list(Scopes) ->
     lists:foreach(fun(Scope) ->
         syn_sup:add_node_to_scope(Scope)
@@ -153,6 +186,9 @@ subcluster_nodes(pg, Scope) ->
 %% @doc Sets the handler module.
 %%
 %% Please see {@link syn_event_handler} for information on callbacks.
+%%
+%% Syn doesn't call this module for the events of a Scope that has an event handler of its own, see
+%% {@link add_node_to_scopes/1}.
 %%
 %% There are 2 ways to set a handler module. One is by using this method, the other is to set the environment variable `syn'
 %% with the key `event_handler'. In this latter case, you're probably best off using an application configuration file:

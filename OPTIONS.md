@@ -7,6 +7,9 @@ Please see [`syn_event_handler`](syn_event_handler.html) for information on call
 The event handler module can be defined either by using the [`set_event_handler/1`](syn.html#set_event_handler/1) method, or
 by setting the `event_handler` configuration variable.
 
+A Scope can have an event handler module of its own, see [scopes](#scopes). Syn doesn't call the module set here
+for the events of such a Scope.
+
 #### Elixir
 
 ```elixir
@@ -40,6 +43,33 @@ config :syn,
 ```erlang
 {syn, [
   {scopes, [devices, users]}
+]}
+```
+
+### Scope options
+A Scope can be given as `{Scope, Options}`, where `Options` is a map, both in the `scopes` configuration variable and
+to [`add_node_to_scopes/1`](syn.html#add_node_to_scopes/1).
+
+The option `event_handler` sets the [`syn_event_handler`](syn_event_handler.html) module of the Scope. Syn uses it for
+all of the callbacks of the Scope, in place of the module set with [`event_handler`](#event_handler). This is how a
+library that uses Syn brings the event handler of its own Scopes, whatever the application it runs in sets for the
+others. The module has to be the same on every node of the Scope.
+
+Syn doesn't start if a Scope has options that are not valid, an `event_handler` module that can't be loaded, or is
+in the list twice.
+
+#### Elixir
+
+```elixir
+config :syn,
+  scopes: [:devices, {:users, %{event_handler: MyUsersEventHandler}}]
+```
+
+#### Erlang
+
+```erlang
+{syn, [
+  {scopes, [devices, {users, #{event_handler => my_users_event_handler}}]}
 ]}
 ```
 

@@ -30,7 +30,9 @@
 %% ===================================================================
 %% @doc Defines Syn's callbacks.
 %%
-%% You can specify the callback module with {@link syn:set_event_handler/1}.
+%% You can specify the callback module with {@link syn:set_event_handler/1}. A Scope can have a callback module of
+%% its own, given in the options of the Scope (see {@link syn:add_node_to_scopes/1}): Syn uses it for all of the
+%% callbacks of that Scope, and doesn't call the module of the node for them.
 %% In your module you need to specify the behavior `syn_event_handler' and implement the callbacks.
 %% All callbacks are optional, so you just need to define the ones you need.
 %%
@@ -167,8 +169,9 @@
 
 %% API
 -export([ensure_event_handler_loaded/0]).
--export([call_event_handler/2]).
--export([do_resolve_registry_conflict/4]).
+-export([is_event_handler_loaded/1]).
+-export([call_event_handler/3]).
+-export([do_resolve_registry_conflict/5]).
 
 -callback on_process_registered(
     Scope :: atom(),
@@ -253,19 +256,24 @@
 %% @private
 -spec ensure_event_handler_loaded() -> ok.
 ensure_event_handler_loaded() ->
-    %% get handler
-    CustomEventHandler = get_custom_event_handler(),
-    %% ensure that is it loaded (not using code:ensure_loaded/1 to support embedded mode)
-    try CustomEventHandler:module_info(exports) catch _:_ -> ok end,
+    _ = is_event_handler_loaded(get_custom_event_handler(undefined)),
     ok.
 
 %% @private
+-spec is_event_handler_loaded(Module :: undefined | module()) -> boolean().
+is_event_handler_loaded(Module) ->
+    %% not using code:ensure_loaded/1 to support embedded mode
+    try Module:module_info(exports) catch _:_ -> ok end,
+    erlang:module_loaded(Module).
+
+%% @private
 -spec call_event_handler(
+    ScopeEventHandler :: undefined | module(),
     CallbackMethod :: atom(),
     Args :: [term()]
 ) -> any().
-call_event_handler(CallbackMethod, Args) ->
-    CustomEventHandler = get_custom_event_handler(),
+call_event_handler(ScopeEventHandler, CallbackMethod, Args) ->
+    CustomEventHandler = get_custom_event_handler(ScopeEventHandler),
     case erlang:function_exported(CustomEventHandler, CallbackMethod, length(Args)) of
         true ->
             try apply(CustomEventHandler, CallbackMethod, Args)
@@ -282,13 +290,14 @@ call_event_handler(CallbackMethod, Args) ->
 
 %% @private
 -spec do_resolve_registry_conflict(
+    ScopeEventHandler :: undefined | module(),
     Scope :: atom(),
     Name :: term(),
     {Pid1 :: pid(), Meta1 :: term(), Time1 :: non_neg_integer()},
     {Pid2 :: pid(), Meta2 :: term(), Time2 :: non_neg_integer()}
 ) -> {PidToKeep :: pid() | undefined, KillOtherPid :: boolean()}.
-do_resolve_registry_conflict(Scope, Name, {Pid1, Meta1, Time1}, {Pid2, Meta2, Time2}) ->
-    CustomEventHandler = get_custom_event_handler(),
+do_resolve_registry_conflict(ScopeEventHandler, Scope, Name, {Pid1, Meta1, Time1}, {Pid2, Meta2, Time2}) ->
+    CustomEventHandler = get_custom_event_handler(ScopeEventHandler),
     case erlang:function_exported(CustomEventHandler, resolve_registry_conflict, 4) of
         true ->
             try CustomEventHandler:resolve_registry_conflict(Scope, Name, {Pid1, Meta1, Time1}, {Pid2, Meta2, Time2}) of
@@ -320,6 +329,10 @@ do_resolve_registry_conflict(Scope, Name, {Pid1, Meta1, Time1}, {Pid2, Meta2, Ti
 %% ===================================================================
 %% Internal
 %% ===================================================================
--spec get_custom_event_handler() -> undefined | module().
-get_custom_event_handler() ->
-    application:get_env(syn, event_handler, undefined).
+%% The module of the Scope takes all of its callbacks. A Scope without one uses the module of the node, which is read
+%% on every call since it can be set at any time.
+-spec get_custom_event_handler(ScopeEventHandler :: undefined | module()) -> undefined | module().
+get_custom_event_handler(undefined) ->
+    application:get_env(syn, event_handler, undefined);
+get_custom_event_handler(ScopeEventHandler) ->
+    ScopeEventHandler.

@@ -48,6 +48,7 @@
     three_nodes_join_filter_unknown_node/1,
     three_nodes_cluster_changes/1,
     three_nodes_custom_event_handler_joined_left/1,
+    three_nodes_scope_event_handler/1,
     three_nodes_publish/1,
     three_nodes_multi_call/1,
     three_nodes_group_names/1,
@@ -128,6 +129,7 @@ groups() ->
             three_nodes_join_filter_unknown_node,
             three_nodes_cluster_changes,
             three_nodes_custom_event_handler_joined_left,
+            three_nodes_scope_event_handler,
             three_nodes_publish,
             three_nodes_multi_call,
             three_nodes_group_names,
@@ -1696,6 +1698,41 @@ three_nodes_custom_event_handler_joined_left(Config) ->
         {on_process_joined, SlaveNode1, scope_all, "transient-group", TransientPid, "transient-meta", {syn_remote_scope_node_up, scope_all, LocalNode}},
         {on_process_joined, SlaveNode2, scope_all, "transient-group", TransientPid, "transient-meta", {syn_remote_scope_node_up, scope_all, LocalNode}}
     ]).
+
+three_nodes_scope_event_handler(Config) ->
+    %% A Scope with its own event handler, set with the method on two nodes and with the configuration on the third,
+    %% next to a Scope that uses the event handler of the node.
+
+    SlaveNode1 = proplists:get_value(syn_slave_1, Config),
+    SlaveNode2 = proplists:get_value(syn_slave_2, Config),
+    Nodes = [node(), SlaveNode1, SlaveNode2],
+    ScopeOwn = {scope_own, #{event_handler => syn_test_event_handler_scope}},
+
+    ok = rpc:call(SlaveNode2, application, set_env, [syn, scopes, [scope_all, ScopeOwn]]),
+    [ok = rpc:call(Node, syn, start, []) || Node <- Nodes],
+    [ok = rpc:call(Node, syn, set_event_handler, [syn_test_event_handler_callbacks]) || Node <- Nodes],
+    ok = syn:add_node_to_scopes([scope_all, ScopeOwn]),
+    ok = rpc:call(SlaveNode1, syn, add_node_to_scopes, [[scope_all, ScopeOwn]]),
+    [syn_test_suite_helper:assert_scope_subcluster(pg, Node, Scope, Nodes -- [Node])
+        || Node <- Nodes, Scope <- [scope_all, scope_own]],
+
+    TestPid = self(),
+    PidOn1 = syn_test_suite_helper:start_process(SlaveNode1),
+
+    ok = syn:join(scope_all, "group", PidOn1, {recipient, TestPid, "meta"}),
+    ok = syn:join(scope_own, "group", PidOn1, {recipient, TestPid, "meta"}),
+    syn_test_suite_helper:assert_received_messages(
+        [{on_process_joined, Node, scope_all, "group", PidOn1, "meta", normal} || Node <- Nodes] ++
+        [{scope_handler, on_process_joined, Node, scope_own, "group", PidOn1, "meta", normal} || Node <- Nodes]
+    ),
+
+    %% the event handler of the scope doesn't export the callback: no node calls one for it
+    syn_test_suite_helper:kill_process(PidOn1),
+    syn_test_suite_helper:assert_received_messages(
+        [{on_process_left, Node, scope_all, "group", PidOn1, "meta", killed} || Node <- Nodes]
+    ),
+    [syn_test_suite_helper:assert_wait([], fun() -> rpc:call(Node, syn, members, [scope_own, "group"]) end)
+        || Node <- Nodes].
 
 three_nodes_publish(Config) ->
     %% get slaves
