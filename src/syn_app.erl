@@ -40,8 +40,11 @@
 start(_StartType, _StartArgs) ->
     %% ensure event handler is loaded
     syn_event_handler:ensure_event_handler_loaded(),
-    %% start main sup
-    syn_sup:start_link().
+    %% start main sup, with the scopes of the configuration
+    case syn_sup:validate_scopes() of
+        ok -> syn_sup:start_link();
+        {error, Reason} -> {error, Reason}
+    end.
 
 -spec stop(State :: term()) -> ok.
 stop(_State) ->

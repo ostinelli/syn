@@ -37,6 +37,11 @@
     one_node_via_register_unregister_with_metadata/1,
     one_node_strict_mode/1,
     one_node_names_are_not_patterns/1,
+    one_node_scope_options/1,
+    one_node_scope_event_handler/1,
+    one_node_scope_event_handler_from_config/1,
+    one_node_add_scopes_concurrently/1,
+    one_node_add_scope_saves_running_scopes/1,
     one_node_repeated_restart/1,
     one_node_scope_stop_stops_sender/1
 ]).
@@ -48,6 +53,8 @@
     three_nodes_cluster_conflicts/1,
     three_nodes_custom_event_handler_reg_unreg/1,
     three_nodes_custom_event_handler_conflict_resolution/1,
+    three_nodes_scope_event_handler/1,
+    three_nodes_scope_event_handler_conflict_resolution/1,
     three_nodes_update/1,
     three_nodes_ack_sync_reconciles_registry_snapshot/1,
     three_nodes_ack_sync_ordered_delivery/1,
@@ -120,6 +127,11 @@ groups() ->
             one_node_via_register_unregister_with_metadata,
             one_node_strict_mode,
             one_node_names_are_not_patterns,
+            one_node_scope_options,
+            one_node_scope_event_handler,
+            one_node_scope_event_handler_from_config,
+            one_node_add_scopes_concurrently,
+            one_node_add_scope_saves_running_scopes,
             one_node_repeated_restart,
             one_node_scope_stop_stops_sender
         ]},
@@ -131,6 +143,8 @@ groups() ->
             three_nodes_cluster_conflicts,
             three_nodes_custom_event_handler_reg_unreg,
             three_nodes_custom_event_handler_conflict_resolution,
+            three_nodes_scope_event_handler,
+            three_nodes_scope_event_handler_conflict_resolution,
             three_nodes_update,
             three_nodes_ack_sync_reconciles_registry_snapshot,
             three_nodes_ack_sync_ordered_delivery,
@@ -376,6 +390,188 @@ one_node_names_are_not_patterns(_Config) ->
     %% the process is still monitored: its names go when it dies
     syn_test_suite_helper:kill_process(Pid),
     syn_test_suite_helper:assert_wait(0, fun() -> syn:registry_count(scope) end).
+
+one_node_scope_options(_Config) ->
+    %% A Scope is added by its name, or with its options. Options that are not valid are an error, and so are
+    %% options other than the ones the Scope runs with.
+
+    ok = application:set_env(syn, scopes, []),
+    ok = syn:start(),
+    ScopeOptions = #{event_handler => syn_test_event_handler_scope},
+
+    %% not valid
+    {'EXIT', {{invalid_scope_options, scope, #{unknown := 1}}, _}} =
+        (catch syn:add_node_to_scopes([{scope, #{unknown => 1}}])),
+    {'EXIT', {{invalid_scope_options, scope, #{unknown := 1}}, _}} =
+        (catch syn:add_node_to_scopes([{scope, ScopeOptions#{unknown => 1}}])),
+    {'EXIT', {{invalid_scope_options, scope, [{event_handler, syn_test_event_handler_scope}]}, _}} =
+        (catch syn:add_node_to_scopes([{scope, [{event_handler, syn_test_event_handler_scope}]}])),
+    {'EXIT', {{invalid_scope_options, scope, #{event_handler := "module"}}, _}} =
+        (catch syn:add_node_to_scopes([{scope, #{event_handler => "module"}}])),
+    {'EXIT', {{invalid_scope_options, scope, #{event_handler := undefined}}, _}} =
+        (catch syn:add_node_to_scopes([{scope, #{event_handler => undefined}}])),
+    {'EXIT', {{event_handler_not_loaded, scope, syn_test_no_such_module}, _}} =
+        (catch syn:add_node_to_scopes([{scope, #{event_handler => syn_test_no_such_module}}])),
+    {'EXIT', {{invalid_scope, "scope"}, _}} = (catch syn:add_node_to_scopes(["scope"])),
+    {'EXIT', {{invalid_scope, {scope, ScopeOptions, more}}, _}} =
+        (catch syn:add_node_to_scopes([{scope, ScopeOptions, more}])),
+    [] = syn:node_scopes(),
+
+    %% valid
+    ok = syn:add_node_to_scopes([{scope, ScopeOptions}, scope_plain, {scope_no_options, #{}}]),
+    [scope, scope_no_options, scope_plain] = lists:sort(syn:node_scopes()),
+
+    %% the node is in these already: nothing to do by name, or with the same options
+    ok = syn:add_node_to_scopes([scope, scope_plain, scope_no_options]),
+    ok = syn:add_node_to_scopes([{scope, ScopeOptions}, {scope_plain, #{}}, {scope_no_options, #{}}]),
+    [scope, scope_no_options, scope_plain] = lists:sort(syn:node_scopes()),
+
+    %% other options
+    {'EXIT', {{scope_options_mismatch, scope, ScopeOptions}, _}} =
+        (catch syn:add_node_to_scopes([{scope, #{event_handler => syn_test_event_handler_callbacks}}])),
+    {'EXIT', {{scope_options_mismatch, scope, ScopeOptions}, _}} =
+        (catch syn:add_node_to_scopes([{scope, #{}}])),
+    {'EXIT', {{scope_options_mismatch, scope_plain, #{}}, _}} =
+        (catch syn:add_node_to_scopes([{scope_plain, ScopeOptions}])),
+    [scope, scope_no_options, scope_plain] = lists:sort(syn:node_scopes()).
+
+one_node_scope_event_handler(_Config) ->
+    %% A Scope with an event handler uses it for all of its callbacks, the ones it doesn't export included.
+    %% The other Scopes use the event handler of the node.
+
+    ok = application:set_env(syn, scopes, []),
+    ok = syn:start(),
+    ok = syn:set_event_handler(syn_test_event_handler_callbacks),
+    ok = syn:add_node_to_scopes([{scope, #{event_handler => syn_test_event_handler_scope}}, scope_plain]),
+
+    TestPid = self(),
+    LocalNode = node(),
+    Pid = syn_test_suite_helper:start_process(),
+
+    ok = syn:register(scope, "name", Pid, {recipient, TestPid, "meta"}),
+    ok = syn:register(scope_plain, "name", Pid, {recipient, TestPid, "meta"}),
+    syn_test_suite_helper:assert_received_messages([
+        {scope_handler, on_process_registered, LocalNode, scope, "name", Pid, "meta", normal},
+        {on_process_registered, LocalNode, scope_plain, "name", Pid, "meta", normal}
+    ]),
+
+    %% the event handler of the scope doesn't export these callbacks: nothing is called for it
+    ok = syn:register(scope, "name", Pid, {recipient, TestPid, "new-meta"}),
+    ok = syn:register(scope_plain, "name", Pid, {recipient, TestPid, "new-meta"}),
+    ok = syn:unregister(scope, "name"),
+    ok = syn:unregister(scope_plain, "name"),
+    syn_test_suite_helper:assert_received_messages([
+        {on_registry_process_updated, LocalNode, scope_plain, "name", Pid, "new-meta", normal},
+        {on_registry_process_updated, LocalNode, scope_plain, "name", Pid, "meta", "new-meta", normal},
+        {on_process_unregistered, LocalNode, scope_plain, "name", Pid, "new-meta", normal}
+    ]),
+
+    %% the event handler of the node changes, the one of the scope stays
+    ok = syn:set_event_handler(syn_test_event_handler_resolution),
+    ok = syn:register(scope, "name", Pid, {recipient, TestPid, "meta"}),
+    syn_test_suite_helper:assert_received_messages([
+        {scope_handler, on_process_registered, LocalNode, scope, "name", Pid, "meta", normal}
+    ]),
+
+    %% the scope processes restart with their event handler
+    ScopePid = whereis(syn_registry_scope),
+    syn_test_suite_helper:kill_scope_supervisors(),
+    syn_test_suite_helper:assert_wait(
+        true,
+        fun() -> is_pid(whereis(syn_registry_scope)) andalso whereis(syn_registry_scope) =/= ScopePid end
+    ),
+    syn_test_suite_helper:assert_wait(ok, fun() -> catch syn:register(scope, "other", Pid, {recipient, TestPid, "meta"}) end),
+    syn_test_suite_helper:assert_received_messages([
+        {scope_handler, on_process_registered, LocalNode, scope, "other", Pid, "meta", normal}
+    ]),
+
+    %% and so does syn
+    ok = syn:stop(),
+    ok = syn:start(),
+    [scope, scope_plain] = lists:sort(syn:node_scopes()),
+    ok = syn:register(scope, "name", Pid, {recipient, TestPid, "meta"}),
+    ok = syn:register(scope_plain, "name", Pid, {recipient, TestPid, "meta"}),
+    syn_test_suite_helper:assert_received_messages([
+        {scope_handler, on_process_registered, LocalNode, scope, "name", Pid, "meta", normal},
+        {on_process_registered, LocalNode, scope_plain, "name", Pid, "meta", normal}
+    ]).
+
+one_node_scope_event_handler_from_config(_Config) ->
+    %% The Scopes of the configuration start with syn, with their options.
+
+    TestPid = self(),
+    LocalNode = node(),
+    Pid = syn_test_suite_helper:start_process(),
+
+    ok = application:set_env(syn, scopes, [{scope, #{event_handler => syn_test_event_handler_scope}}, scope_plain]),
+    ok = syn:start(),
+    [scope, scope_plain] = lists:sort(syn:node_scopes()),
+    ok = syn:register(scope, "name", Pid, {recipient, TestPid, "meta"}),
+    ok = syn:register(scope_plain, "name", Pid, {recipient, TestPid, "meta"}),
+    syn_test_suite_helper:assert_received_messages([
+        {scope_handler, on_process_registered, LocalNode, scope, "name", Pid, "meta", normal}
+    ]),
+    ok = syn:stop(),
+
+    %% syn doesn't start with options that are not valid
+    lists:foreach(fun({Scopes, Reason}) ->
+        ok = application:set_env(syn, scopes, Scopes),
+        {error, {syn, {Reason, _}}} = application:ensure_all_started(syn),
+        undefined = whereis(syn_sup)
+    end, [
+        {[{scope, #{event_handler => syn_test_no_such_module}}], {event_handler_not_loaded, scope, syn_test_no_such_module}},
+        {[scope_plain, {scope, #{unknown => 1}}], {invalid_scope_options, scope, #{unknown => 1}}},
+        {[{scope, [{event_handler, syn_test_event_handler_scope}]}],
+            {invalid_scope_options, scope, [{event_handler, syn_test_event_handler_scope}]}},
+        {["scope"], {invalid_scope, "scope"}},
+        {[scope, scope_plain, {scope, #{event_handler => syn_test_event_handler_scope}}], {duplicate_scope, scope}}
+    ]).
+
+one_node_add_scopes_concurrently(_Config) ->
+    %% The node ends up in every Scope it gets added to, when the calls come at the same time too.
+
+    ok = application:set_env(syn, scopes, []),
+    ok = syn:start(),
+    Scopes = [list_to_atom("scope_concurrent_" ++ integer_to_list(I)) || I <- lists:seq(1, 40)],
+    TestPid = self(),
+    Pids = [spawn_link(fun() ->
+        receive go -> ok end,
+        TestPid ! {self(), syn:add_node_to_scopes([Scope, {Scope, #{}}])}
+    end) || Scope <- Scopes],
+    [Pid ! go || Pid <- Pids],
+    [receive {Pid, ok} -> ok after 30000 -> ct:fail("scope not added") end || Pid <- Pids],
+
+    true = lists:sort(Scopes) =:= lists:sort(syn:node_scopes()),
+    true = lists:sort(Scopes) =:= lists:sort(application:get_env(syn, scopes, [])),
+    Pid = syn_test_suite_helper:start_process(),
+    [ok = syn:register(Scope, "name", Pid) || Scope <- Scopes].
+
+one_node_add_scope_saves_running_scopes(_Config) ->
+    %% The environment holds the Scopes that run: adding a Scope that runs puts it back if it went missing, and a
+    %% Scope that doesn't start is an error and is left out.
+
+    ok = application:set_env(syn, scopes, [scope_config]),
+    ok = syn:start(),
+    ok = syn:add_node_to_scopes([scope_added]),
+    [scope_added, scope_config] = lists:sort(syn:node_scopes()),
+
+    %% the environment loses the Scopes, as it does when the configuration is loaded again
+    ok = application:unset_env(syn, scopes),
+    [] = syn:node_scopes(),
+    ok = syn:add_node_to_scopes([scope_added]),
+    [scope_added, scope_config] = lists:sort(syn:node_scopes()),
+    Pid = syn_test_suite_helper:start_process(),
+    ok = syn:register(scope_added, "name", Pid),
+    ok = syn:register(scope_config, "name", Pid),
+
+    %% a scope process of this Scope can't take its name
+    true = register(syn_registry_scope_not_started, self()),
+    {'EXIT', {{scope_not_started, scope_not_started, _}, _}} = (catch syn:add_node_to_scopes([scope_not_started])),
+    [scope_added, scope_config] = lists:sort(syn:node_scopes()),
+    true = unregister(syn_registry_scope_not_started),
+    ok = syn:add_node_to_scopes([scope_not_started]),
+    [scope_added, scope_config, scope_not_started] = lists:sort(syn:node_scopes()),
+    ok = syn:register(scope_not_started, "name", Pid).
 
 one_node_repeated_restart(_Config) ->
     %% start syn
@@ -1614,6 +1810,94 @@ three_nodes_custom_event_handler_conflict_resolution(Config) ->
         true,
         fun() -> rpc:call(SlaveNode2, erlang, is_process_alive, [PidOn2]) end
     ).
+
+three_nodes_scope_event_handler(Config) ->
+    %% A Scope with its own event handler, set with the method on two nodes and with the configuration on the third,
+    %% next to a Scope that uses the event handler of the node.
+
+    SlaveNode1 = proplists:get_value(syn_slave_1, Config),
+    SlaveNode2 = proplists:get_value(syn_slave_2, Config),
+    Nodes = [node(), SlaveNode1, SlaveNode2],
+    ScopeOwn = {scope_own, #{event_handler => syn_test_event_handler_scope}},
+
+    ok = rpc:call(SlaveNode2, application, set_env, [syn, scopes, [scope_all, ScopeOwn]]),
+    [ok = rpc:call(Node, syn, start, []) || Node <- Nodes],
+    [ok = rpc:call(Node, syn, set_event_handler, [syn_test_event_handler_callbacks]) || Node <- Nodes],
+    ok = syn:add_node_to_scopes([scope_all, ScopeOwn]),
+    ok = rpc:call(SlaveNode1, syn, add_node_to_scopes, [[scope_all, ScopeOwn]]),
+    [syn_test_suite_helper:assert_scope_subcluster(registry, Node, Scope, Nodes -- [Node])
+        || Node <- Nodes, Scope <- [scope_all, scope_own]],
+
+    TestPid = self(),
+    PidOn1 = syn_test_suite_helper:start_process(SlaveNode1),
+
+    ok = syn:register(scope_all, "name", PidOn1, {recipient, TestPid, "meta"}),
+    ok = syn:register(scope_own, "name", PidOn1, {recipient, TestPid, "meta"}),
+    syn_test_suite_helper:assert_received_messages(
+        [{on_process_registered, Node, scope_all, "name", PidOn1, "meta", normal} || Node <- Nodes] ++
+        [{scope_handler, on_process_registered, Node, scope_own, "name", PidOn1, "meta", normal} || Node <- Nodes]
+    ),
+
+    %% the event handler of the scope doesn't export the callback: no node calls one for it
+    ok = syn:unregister(scope_all, "name"),
+    ok = syn:unregister(scope_own, "name"),
+    syn_test_suite_helper:assert_received_messages(
+        [{on_process_unregistered, Node, scope_all, "name", PidOn1, "meta", normal} || Node <- Nodes]
+    ),
+    [syn_test_suite_helper:assert_wait(undefined, fun() -> rpc:call(Node, syn, lookup, [scope_own, "name"]) end)
+        || Node <- Nodes].
+
+three_nodes_scope_event_handler_conflict_resolution(Config) ->
+    %% The same conflict in two Scopes: the one with its own event handler resolves it with it, and keeps the
+    %% process that the event handler of the node drops in the other Scope.
+
+    SlaveNode1 = proplists:get_value(syn_slave_1, Config),
+    SlaveNode2 = proplists:get_value(syn_slave_2, Config),
+    Nodes = [node(), SlaveNode1, SlaveNode2],
+    ScopeOwn = {scope_own, #{event_handler => syn_test_event_handler_scope}},
+
+    [ok = rpc:call(Node, syn, start, []) || Node <- Nodes],
+    [ok = rpc:call(Node, syn, set_event_handler, [syn_test_event_handler_resolution]) || Node <- Nodes],
+    [ok = rpc:call(Node, syn, add_node_to_scopes, [[scope_all, ScopeOwn]]) || Node <- Nodes],
+    [syn_test_suite_helper:assert_scope_subcluster(registry, Node, Scope, Nodes -- [Node])
+        || Node <- Nodes, Scope <- [scope_all, scope_own]],
+
+    %% partial netsplit (1 cannot see 2)
+    syn_test_suite_helper:disconnect_nodes(SlaveNode1, SlaveNode2),
+    syn_test_suite_helper:assert_cluster(node(), [SlaveNode1, SlaveNode2]),
+    syn_test_suite_helper:assert_cluster(SlaveNode1, [node()]),
+    syn_test_suite_helper:assert_cluster(SlaveNode2, [node()]),
+
+    %% the event handler of the node keeps the process with keepthis, the one of the scope the one with scope_keepthis
+    TestPid = self(),
+    PidOn1 = syn_test_suite_helper:start_process(SlaveNode1),
+    PidOn2 = syn_test_suite_helper:start_process(SlaveNode2),
+    MetaOn1 = {recipient, TestPid, keepthis},
+    MetaOn2 = {recipient, TestPid, scope_keepthis},
+    lists:foreach(fun(Scope) ->
+        ok = rpc:call(SlaveNode1, syn, register, [Scope, "conflict", PidOn1, MetaOn1]),
+        syn_test_suite_helper:wait_clock_after(SlaveNode2, SlaveNode1),
+        ok = rpc:call(SlaveNode2, syn, register, [Scope, "conflict", PidOn2, MetaOn2])
+    end, [scope_all, scope_own]),
+
+    %% re-join
+    rpc:call(SlaveNode1, syn_test_suite_helper, connect_node, [SlaveNode2]),
+    syn_test_suite_helper:assert_cluster(node(), [SlaveNode1, SlaveNode2]),
+    syn_test_suite_helper:assert_cluster(SlaveNode1, [node(), SlaveNode2]),
+    syn_test_suite_helper:assert_cluster(SlaveNode2, [node(), SlaveNode1]),
+
+    lists:foreach(fun(Node) ->
+        syn_test_suite_helper:assert_wait(
+            {PidOn1, MetaOn1},
+            fun() -> rpc:call(Node, syn, lookup, [scope_all, "conflict"]) end
+        ),
+        syn_test_suite_helper:assert_wait(
+            {PidOn2, MetaOn2},
+            fun() -> rpc:call(Node, syn, lookup, [scope_own, "conflict"]) end
+        ),
+        1 = rpc:call(Node, syn, registry_count, [scope_all]),
+        1 = rpc:call(Node, syn, registry_count, [scope_own])
+    end, Nodes).
 
 three_nodes_update(Config) ->
     %% get slaves
