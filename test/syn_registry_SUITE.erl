@@ -37,6 +37,8 @@
     one_node_via_register_unregister_with_metadata/1,
     one_node_strict_mode/1,
     one_node_names_are_not_patterns/1,
+    one_node_add_scopes_concurrently/1,
+    one_node_add_scope_saves_running_scopes/1,
     one_node_repeated_restart/1,
     one_node_scope_stop_stops_sender/1
 ]).
@@ -120,6 +122,8 @@ groups() ->
             one_node_via_register_unregister_with_metadata,
             one_node_strict_mode,
             one_node_names_are_not_patterns,
+            one_node_add_scopes_concurrently,
+            one_node_add_scope_saves_running_scopes,
             one_node_repeated_restart,
             one_node_scope_stop_stops_sender
         ]},
@@ -376,6 +380,52 @@ one_node_names_are_not_patterns(_Config) ->
     %% the process is still monitored: its names go when it dies
     syn_test_suite_helper:kill_process(Pid),
     syn_test_suite_helper:assert_wait(0, fun() -> syn:registry_count(scope) end).
+
+one_node_add_scopes_concurrently(_Config) ->
+    %% The node ends up in every Scope it gets added to, when the calls come at the same time too.
+
+    ok = application:set_env(syn, scopes, []),
+    ok = syn:start(),
+    Scopes = [list_to_atom("scope_concurrent_" ++ integer_to_list(I)) || I <- lists:seq(1, 40)],
+    TestPid = self(),
+    Pids = [spawn_link(fun() ->
+        receive go -> ok end,
+        TestPid ! {self(), syn:add_node_to_scopes([Scope])}
+    end) || Scope <- Scopes],
+    [Pid ! go || Pid <- Pids],
+    [receive {Pid, ok} -> ok after 30000 -> ct:fail("scope not added") end || Pid <- Pids],
+
+    true = lists:sort(Scopes) =:= lists:sort(syn:node_scopes()),
+    true = lists:sort(Scopes) =:= lists:sort(application:get_env(syn, scopes, [])),
+    Pid = syn_test_suite_helper:start_process(),
+    [ok = syn:register(Scope, "name", Pid) || Scope <- Scopes].
+
+one_node_add_scope_saves_running_scopes(_Config) ->
+    %% The environment holds the Scopes that run: adding a Scope that runs puts it back if it went missing, and a
+    %% Scope that doesn't start is an error and is left out.
+
+    ok = application:set_env(syn, scopes, [scope_config]),
+    ok = syn:start(),
+    ok = syn:add_node_to_scopes([scope_added]),
+    [scope_added, scope_config] = lists:sort(syn:node_scopes()),
+
+    %% the environment loses the Scopes, as it does when the configuration is loaded again
+    ok = application:unset_env(syn, scopes),
+    [] = syn:node_scopes(),
+    ok = syn:add_node_to_scopes([scope_added]),
+    [scope_added, scope_config] = lists:sort(syn:node_scopes()),
+    Pid = syn_test_suite_helper:start_process(),
+    ok = syn:register(scope_added, "name", Pid),
+    ok = syn:register(scope_config, "name", Pid),
+
+    %% a scope process of this Scope can't take its name
+    true = register(syn_registry_scope_not_started, self()),
+    {'EXIT', {{scope_not_started, scope_not_started, _}, _}} = (catch syn:add_node_to_scopes([scope_not_started])),
+    [scope_added, scope_config] = lists:sort(syn:node_scopes()),
+    true = unregister(syn_registry_scope_not_started),
+    ok = syn:add_node_to_scopes([scope_not_started]),
+    [scope_added, scope_config, scope_not_started] = lists:sort(syn:node_scopes()),
+    ok = syn:register(scope_not_started, "name", Pid).
 
 one_node_repeated_restart(_Config) ->
     %% start syn

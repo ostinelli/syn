@@ -113,7 +113,7 @@ node_scopes() ->
 %% There are 2 ways to add a node to Scopes. One is by using this method, the other is to set the environment variable `syn'
 %% with the key `scopes'. In this latter case, you're probably best off using an application configuration file:
 %%
-%% You only need to add a node to a scope once.
+%% You only need to add a node to a scope once. This method raises an error if a Scope doesn't start.
 %% <h3>Elixir</h3>
 %% ```
 %% config :syn,

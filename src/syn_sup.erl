@@ -52,27 +52,27 @@ node_scopes() ->
 
 -spec add_node_to_scope(Scope :: atom()) -> ok.
 add_node_to_scope(Scope) when is_atom(Scope) ->
-    Scopes0 = node_scopes(),
-    case lists:member(Scope, Scopes0) of
+    case lists:member(Scope, node_scopes()) of
         true ->
             %% nothing to do
             ok;
 
         false ->
-            %% add scope
-            Scopes = [Scope | Scopes0],
-            %% save to ENV (failsafe if sup is restarted)
-            application:set_env(syn, scopes, Scopes),
-            %% start child
-            supervisor:start_child(?MODULE, child_spec(Scope)),
+            %% the supervisor is the one that knows which Scopes run
+            case supervisor:start_child(?MODULE, child_spec(Scope)) of
+                {ok, _} ->
+                    save_running_scopes(),
+                    ?LOG_NOTICE(#{event => scope_added, scope => Scope}),
+                    ok;
 
-            ?LOG_NOTICE(#{event => scope_added, scope => Scope}),
-            ok
+                {error, {already_started, _}} ->
+                    save_running_scopes();
+
+                {error, Reason} ->
+                    error({scope_not_started, Scope, Reason})
+            end
     end.
 
-%% ===================================================================
-%% Callbacks
-%% ===================================================================
 -spec init([]) ->
     {ok, {{supervisor:strategy(), non_neg_integer(), pos_integer()}, [supervisor:child_spec()]}}.
 init([]) ->
@@ -100,6 +100,24 @@ init([]) ->
 %% ===================================================================
 %% Internals
 %% ===================================================================
+%% The Scopes that the supervisor runs, the last one started first.
+-spec running_scopes() -> [Scope :: atom()].
+running_scopes() ->
+    [Scope || {{syn_scope_sup, Scope}, _, _, _} <- supervisor:which_children(?MODULE)].
+
+%% Saves the Scopes that run to the environment, for the supervisor to start them again if it restarts.
+%% Calls made at the same time can write over each other, the later one with a list that lacks the Scope of the
+%% earlier one. Each call checks what it wrote against the Scopes that run and writes again if they differ, so that
+%% the last write is one that has them all.
+-spec save_running_scopes() -> ok.
+save_running_scopes() ->
+    Scopes = running_scopes(),
+    ok = application:set_env(syn, scopes, Scopes),
+    case running_scopes() of
+        Scopes -> ok;
+        _ -> save_running_scopes()
+    end.
+
 -spec child_spec(Scope :: atom()) -> supervisor:child_spec().
 child_spec(Scope) ->
     #{

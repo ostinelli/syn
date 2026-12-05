@@ -9,6 +9,9 @@ it did.
 Nodes running this version and nodes running 3.5.0 sync with each other.
 
 ### Fixed
+* Two calls to `add_node_to_scopes/1` at the same time could leave one of the Scopes out of the ones that Syn
+  starts again after a restart of its supervisor. `add_node_to_scopes/1` raises an error for a Scope that doesn't
+  start, which it returned `ok` for and kept among the Scopes of the node.
 * A group name that holds `'_'`, an atom that starts with `$` such as `'$1'`, or a map was read as a pattern:
   `syn:members(Scope, '_')` returned the members of every group, `{'$1', b}` matched the group `{a, b}`, and
   `#{k => 1}` matched the group `#{k => 1, j => 2}`. This affected `members/2`, `member/3`, `member_count/2,3`,
