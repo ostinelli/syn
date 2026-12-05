@@ -859,7 +859,7 @@ add_to_local_table(Name, Pid, Meta, Time, MRef, TableByName, TableByPid) ->
     %% insert
     true = ets:insert(TableByName, {Name, Pid, Meta, Time, MRef, node(Pid)}),
     %% since we use a table of type bag, we need to manually ensure that the key Pid, Name is unique
-    true = ets:match_delete(TableByPid, {Pid, Name, '_', '_', '_', '_'}),
+    remove_from_table_by_pid(Name, Pid, TableByPid),
     true = ets:insert(TableByPid, {Pid, Name, Meta, Time, MRef, node(Pid)}).
 
 -spec remove_from_local_table(
@@ -869,8 +869,28 @@ add_to_local_table(Name, Pid, Meta, Time, MRef, TableByName, TableByPid) ->
     TableByPid :: atom()
 ) -> true.
 remove_from_local_table(Name, Pid, TableByName, TableByPid) ->
-    true = ets:match_delete(TableByName, {Name, Pid, '_', '_', '_', '_'}),
-    true = ets:match_delete(TableByPid, {Pid, Name, '_', '_', '_', '_'}).
+    %% the name is looked up, a pattern would read '_', '$1' and maps inside it as wildcards
+    case ets:lookup(TableByName, Name) of
+        [{_, Pid, _, _, _, _}] -> true = ets:delete(TableByName, Name);
+        _ -> true
+    end,
+    remove_from_table_by_pid(Name, Pid, TableByPid).
+
+%% a name that a pattern would read '_', '$1' or a map inside of as wildcards is compared in a guard
+-spec remove_from_table_by_pid(Name :: term(), Pid :: pid(), TableByPid :: atom()) -> true.
+remove_from_table_by_pid(Name, Pid, TableByPid) ->
+    case syn_backbone:is_exact_term(Name) of
+        true ->
+            true = ets:match_delete(TableByPid, {Pid, Name, '_', '_', '_', '_'});
+
+        false ->
+            _ = ets:select_delete(TableByPid, [{
+                {Pid, '$1', '_', '_', '_', '_'},
+                [{'=:=', '$1', {const, Name}}],
+                [true]
+            }]),
+            true
+    end.
 
 -spec purge_registry_for_remote_nodes(Scope :: atom(), TableByName :: atom(), TableByPid :: atom()) -> any().
 purge_registry_for_remote_nodes(Scope, TableByName, TableByPid) ->

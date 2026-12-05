@@ -33,10 +33,14 @@
 
 %% tests
 -export([
-    one_node_strict_mode/1
+    one_node_strict_mode/1,
+    one_node_group_names_when_distribution_starts/1
 ]).
 -export([
-    two_nodes_member_count/1
+    two_nodes_member_count/1,
+    two_nodes_group_names_are_not_patterns/1,
+    two_nodes_group_names_that_compare_equal/1,
+    two_nodes_group_names_through_sync_restart_and_node_down/1
 ]).
 -export([
     three_nodes_discover/1,
@@ -67,7 +71,8 @@
 %% internals
 -export([
     subscriber_loop/2,
-    recipient_loop/0
+    recipient_loop/0,
+    group_names_when_distribution_starts/0
 ]).
 
 %% include
@@ -108,10 +113,14 @@ all() ->
 groups() ->
     [
         {one_node_pg, [shuffle], [
-            one_node_strict_mode
+            one_node_strict_mode,
+            one_node_group_names_when_distribution_starts
         ]},
         {two_nodes_pg, [shuffle], [
-            two_nodes_member_count
+            two_nodes_member_count,
+            two_nodes_group_names_are_not_patterns,
+            two_nodes_group_names_that_compare_equal,
+            two_nodes_group_names_through_sync_restart_and_node_down
         ]},
         {three_nodes_pg, [shuffle], [
             three_nodes_discover,
@@ -244,6 +253,45 @@ one_node_strict_mode(_Config) ->
     [{Self, undefined}] = syn:members(scope, "strict"),
     ok = syn:leave(scope, "strict", Self).
 
+one_node_group_names_when_distribution_starts(_Config) ->
+    %% A node that starts without a name takes one when distribution starts, and the pids, references and ports
+    %% it made show the new name from then on. The groups whose names hold them are the same groups after that.
+
+    {ok, Peer, _} = peer:start_link(#{connection => standard_io}),
+    ok = peer:call(Peer, code, add_paths, [code:get_path()]),
+    ok = peer:call(Peer, ?MODULE, group_names_when_distribution_starts, []),
+    peer:stop(Peer).
+
+group_names_when_distribution_starts() ->
+    ok = syn:start(),
+    ok = syn:add_node_to_scopes([scope]),
+    Pid = syn_test_suite_helper:start_process(),
+    Ref = make_ref(),
+    GroupNames = [
+        {owner, Pid}, #{owner => Pid}, #{Pid => Ref}, {owner, Pid, 1.5}, ['_', Ref], {'$1', [Pid | Ref]},
+        fun() -> Pid end, {owner, fun() -> {Pid, Ref, 1.5} end}
+    ],
+    [ok = syn:join(scope, GroupName, Pid, meta) || GroupName <- GroupNames],
+
+    nonode@nohost = node(),
+    {ok, _} = net_kernel:start([syn_pg_distribution_starts, shortnames]),
+    true = node() =/= nonode@nohost,
+    true = node(Pid) =:= node(),
+
+    lists:foreach(fun(GroupName) ->
+        {GroupName, true} = {GroupName, syn:is_member(scope, GroupName, Pid)},
+        {GroupName, [{Pid, meta}]} = {GroupName, syn:members(scope, GroupName)},
+        {GroupName, {Pid, meta}} = {GroupName, syn:member(scope, GroupName, Pid)},
+        {GroupName, true} = {GroupName, lists:member(GroupName, syn:group_names(scope))},
+        %% joining again is the same membership
+        {GroupName, ok} = {GroupName, syn:join(scope, GroupName, Pid, meta)},
+        {GroupName, 1} = {GroupName, syn:member_count(scope, GroupName)}
+    end, GroupNames),
+    true = length(GroupNames) =:= syn:group_count(scope),
+    [ok = syn:leave(scope, GroupName, Pid) || GroupName <- GroupNames],
+    0 = syn:group_count(scope),
+    ok.
+
 two_nodes_member_count(Config) ->
     %% get slave
     SlaveNode1 = proplists:get_value(syn_slave_1, Config),
@@ -285,6 +333,289 @@ two_nodes_member_count(Config) ->
     2 = rpc:call(SlaveNode1, syn, member_count, [scope_all, "one", node()]),
     1 = rpc:call(SlaveNode1, syn, member_count, [scope_all, "one", SlaveNode1]),
     1 = rpc:call(SlaveNode1, syn, local_member_count, [scope_all, "one"]).
+
+two_nodes_group_names_are_not_patterns(Config) ->
+    %% A group name is any term, including the ones that a match spec reads as a pattern: '_', '$1' and maps.
+    %% Each of them is a group of its own, and asking for it returns its members only.
+
+    SlaveNode1 = proplists:get_value(syn_slave_1, Config),
+
+    ok = syn:start(),
+    ok = rpc:call(SlaveNode1, syn, start, []),
+    ok = syn:add_node_to_scopes([scope_all]),
+    ok = rpc:call(SlaveNode1, syn, add_node_to_scopes, [[scope_all]]),
+
+    Pid = syn_test_suite_helper:start_process(),
+    PidOn1 = syn_test_suite_helper:start_process(SlaveNode1),
+    ok = syn:join(scope_all, {a, b}, Pid, meta),
+    ok = syn:join(scope_all, #{k => 1, j => 2}, Pid, meta),
+    ok = syn:join(scope_all, plain, PidOn1, meta),
+
+    %% no group has these names
+    Closure = fun(Term) -> fun() -> Term end end,
+    PatternNames = [
+        '_', '$1', '$2', '$3', '$_', '$$', {'$1', b}, {'_', b}, {'$2', b}, ['_'], #{}, #{k => 1}, #{k => '_', j => 2},
+        fun erlang:node/0, [a, 1.5], #{1.5 => a}, {b, [#{}]},
+        %% two funs that compare equal, and names shaped like the ones that the tables keep
+        Closure(1), Closure(1.0), 0.5, {0.5, plain}, {0.5, f, <<1.5/float>>}, {0.5, a, <<"_">>}, {0.5, m, []}
+    ],
+    lists:foreach(fun(Node) ->
+        lists:foreach(fun(GroupName) ->
+            syn_test_suite_helper:assert_wait(
+                {GroupName, []},
+                fun() -> {GroupName, rpc:call(Node, syn, members, [scope_all, GroupName])} end
+            ),
+            {GroupName, undefined} = {GroupName, rpc:call(Node, syn, member, [scope_all, GroupName, Pid])},
+            {GroupName, false} = {GroupName, rpc:call(Node, syn, is_member, [scope_all, GroupName, Pid])},
+            {GroupName, 0} = {GroupName, rpc:call(Node, syn, member_count, [scope_all, GroupName])},
+            {GroupName, 0} = {GroupName, rpc:call(Node, syn, member_count, [scope_all, GroupName, node()])},
+            {GroupName, []} = {GroupName, rpc:call(Node, syn, local_members, [scope_all, GroupName])},
+            {GroupName, 0} = {GroupName, rpc:call(Node, syn, local_member_count, [scope_all, GroupName])},
+            {GroupName, {ok, 0}} = {GroupName, rpc:call(Node, syn, publish, [scope_all, GroupName, message])},
+            {GroupName, {ok, 0}} = {GroupName, rpc:call(Node, syn, local_publish, [scope_all, GroupName, message])},
+            {GroupName, {[], []}} = {GroupName, rpc:call(Node, syn, multi_call, [scope_all, GroupName, message, 100])},
+            {GroupName, {error, not_in_group}} = {GroupName, rpc:call(Node, syn, leave, [scope_all, GroupName, Pid])}
+        end, PatternNames)
+    end, [node(), SlaveNode1]),
+
+    %% they are groups like any other
+    PatternPid = syn_test_suite_helper:start_process(),
+    PatternPidOn1 = syn_test_suite_helper:start_process(SlaveNode1),
+    lists:foreach(fun(GroupName) ->
+        ok = syn:join(scope_all, GroupName, PatternPid, {meta, GroupName}),
+        ok = syn:join(scope_all, GroupName, PatternPidOn1, {meta_on_1, GroupName})
+    end, PatternNames),
+
+    %% as the keys of a map, which tells apart the names that a sort takes for equal
+    AllNames = maps:from_keys([{a, b}, #{k => 1, j => 2}, plain | PatternNames], []),
+    lists:foreach(fun(Node) ->
+        lists:foreach(fun(GroupName) ->
+            syn_test_suite_helper:assert_wait(
+                {GroupName, lists:sort([{PatternPid, {meta, GroupName}}, {PatternPidOn1, {meta_on_1, GroupName}}])},
+                fun() -> {GroupName, lists:sort(rpc:call(Node, syn, members, [scope_all, GroupName]))} end
+            ),
+            {GroupName, {PatternPid, {meta, GroupName}}} =
+                {GroupName, rpc:call(Node, syn, member, [scope_all, GroupName, PatternPid])},
+            {GroupName, 2} = {GroupName, rpc:call(Node, syn, member_count, [scope_all, GroupName])},
+            {GroupName, 1} = {GroupName, rpc:call(Node, syn, member_count, [scope_all, GroupName, SlaveNode1])},
+            LocalMember = case Node of
+                SlaveNode1 -> {PatternPidOn1, {meta_on_1, GroupName}};
+                _ -> {PatternPid, {meta, GroupName}}
+            end,
+            {GroupName, [LocalMember]} = {GroupName, rpc:call(Node, syn, local_members, [scope_all, GroupName])},
+            {GroupName, 1} = {GroupName, rpc:call(Node, syn, local_member_count, [scope_all, GroupName])}
+        end, PatternNames),
+        GroupNames = rpc:call(Node, syn, group_names, [scope_all]),
+        true = AllNames =:= maps:from_keys(GroupNames, []),
+        true = map_size(AllNames) =:= length(GroupNames),
+        true = map_size(AllNames) =:= rpc:call(Node, syn, group_count, [scope_all]),
+        [{Pid, meta}] = rpc:call(Node, syn, members, [scope_all, {a, b}]),
+        [{Pid, meta}] = rpc:call(Node, syn, members, [scope_all, #{k => 1, j => 2}]),
+        [{PidOn1, meta}] = rpc:call(Node, syn, members, [scope_all, plain])
+    end, [node(), SlaveNode1]),
+
+    %% leaving one leaves the others
+    ok = syn:leave(scope_all, '_', PatternPid),
+    ok = syn:leave(scope_all, #{}, PatternPid),
+    lists:foreach(fun(Node) ->
+        syn_test_suite_helper:assert_wait(
+            [{PatternPidOn1, {meta_on_1, '_'}}],
+            fun() -> rpc:call(Node, syn, members, [scope_all, '_']) end
+        ),
+        syn_test_suite_helper:assert_wait(
+            [{PatternPidOn1, {meta_on_1, #{}}}],
+            fun() -> rpc:call(Node, syn, members, [scope_all, #{}]) end
+        ),
+        {PatternPid, {meta, '$1'}} = rpc:call(Node, syn, member, [scope_all, '$1', PatternPid]),
+        MapName = #{k => 1},
+        {PatternPid, {meta, MapName}} = rpc:call(Node, syn, member, [scope_all, MapName, PatternPid]),
+        [{Pid, meta}] = rpc:call(Node, syn, members, [scope_all, {a, b}]),
+        [{Pid, meta}] = rpc:call(Node, syn, members, [scope_all, #{k => 1, j => 2}])
+    end, [node(), SlaveNode1]),
+
+    %% a process that dies leaves them all
+    syn_test_suite_helper:kill_process(PatternPid),
+    syn_test_suite_helper:kill_process(PatternPidOn1),
+    lists:foreach(fun(Node) ->
+        syn_test_suite_helper:assert_wait(
+            lists:sort([{a, b}, #{k => 1, j => 2}, plain]),
+            fun() -> lists:sort(rpc:call(Node, syn, group_names, [scope_all])) end
+        )
+    end, [node(), SlaveNode1]).
+
+two_nodes_group_names_that_compare_equal(Config) ->
+    %% Two names are the same group only when they match: 1 and 1.0 compare equal, and are two groups.
+
+    SlaveNode1 = proplists:get_value(syn_slave_1, Config),
+
+    ok = syn:start(),
+    ok = rpc:call(SlaveNode1, syn, start, []),
+    ok = syn:add_node_to_scopes([scope_all]),
+    ok = rpc:call(SlaveNode1, syn, add_node_to_scopes, [[scope_all]]),
+
+    Pid = syn_test_suite_helper:start_process(),
+    PidOn1 = syn_test_suite_helper:start_process(SlaveNode1),
+    Nodes = [node(), SlaveNode1],
+
+    %% the same process in both
+    ok = syn:join(scope_all, 1, Pid, int_meta),
+    ok = syn:join(scope_all, 1.0, Pid, float_meta),
+    ok = syn:join(scope_all, {group, 2.0}, Pid, same_meta),
+    ok = syn:join(scope_all, {group, 2}, Pid, same_meta),
+    %% a process in each
+    ok = syn:join(scope_all, 1.0, PidOn1, float_meta_on_1),
+    ok = syn:join(scope_all, [3, 4.0], PidOn1, list_meta_on_1),
+
+    lists:foreach(fun(Node) ->
+        syn_test_suite_helper:assert_wait(
+            [{Pid, int_meta}],
+            fun() -> rpc:call(Node, syn, members, [scope_all, 1]) end
+        ),
+        syn_test_suite_helper:assert_wait(
+            lists:sort([{Pid, float_meta}, {PidOn1, float_meta_on_1}]),
+            fun() -> lists:sort(rpc:call(Node, syn, members, [scope_all, 1.0])) end
+        ),
+        syn_test_suite_helper:assert_wait(
+            [{PidOn1, list_meta_on_1}],
+            fun() -> rpc:call(Node, syn, members, [scope_all, [3, 4.0]]) end
+        ),
+        [] = rpc:call(Node, syn, members, [scope_all, [3.0, 4]]),
+        [] = rpc:call(Node, syn, members, [scope_all, [3, 4]]),
+        {Pid, int_meta} = rpc:call(Node, syn, member, [scope_all, 1, Pid]),
+        {Pid, float_meta} = rpc:call(Node, syn, member, [scope_all, 1.0, Pid]),
+        true = rpc:call(Node, syn, is_member, [scope_all, 1, Pid]),
+        true = rpc:call(Node, syn, is_member, [scope_all, 1.0, Pid]),
+        false = rpc:call(Node, syn, is_member, [scope_all, 1, PidOn1]),
+        true = rpc:call(Node, syn, is_member, [scope_all, 1.0, PidOn1]),
+        undefined = rpc:call(Node, syn, member, [scope_all, 1, PidOn1]),
+        1 = rpc:call(Node, syn, member_count, [scope_all, 1]),
+        2 = rpc:call(Node, syn, member_count, [scope_all, 1.0]),
+        [{Pid, same_meta}] = rpc:call(Node, syn, members, [scope_all, {group, 2}]),
+        [{Pid, same_meta}] = rpc:call(Node, syn, members, [scope_all, {group, 2.0}]),
+        %% group names are compared as they are, not after a sort that takes 1 and 1.0 for one
+        GroupNames = rpc:call(Node, syn, group_names, [scope_all]),
+        5 = length(GroupNames),
+        5 = rpc:call(Node, syn, group_count, [scope_all]),
+        lists:foreach(fun(GroupName) ->
+            [GroupName] = [G || G <- GroupNames, G =:= GroupName]
+        end, [1, 1.0, {group, 2}, {group, 2.0}, [3, 4.0]]),
+        4 = rpc:call(Node, syn, group_count, [scope_all, node()]),
+        2 = rpc:call(Node, syn, group_count, [scope_all, SlaveNode1])
+    end, Nodes),
+    true = syn:is_local_member(scope_all, 1, Pid),
+    false = syn:is_local_member(scope_all, 1, PidOn1),
+
+    %% an update in one doesn't touch the other
+    {ok, {Pid, new_float_meta}} = syn:update_member(scope_all, 1.0, Pid, fun(float_meta) -> new_float_meta end),
+    {error, undefined} = syn:update_member(scope_all, 1, PidOn1, fun(Meta) -> Meta end),
+    lists:foreach(fun(Node) ->
+        syn_test_suite_helper:assert_wait(
+            {Pid, new_float_meta},
+            fun() -> rpc:call(Node, syn, member, [scope_all, 1.0, Pid]) end
+        ),
+        {Pid, int_meta} = rpc:call(Node, syn, member, [scope_all, 1, Pid])
+    end, Nodes),
+
+    %% leaving one leaves the other
+    {error, not_in_group} = syn:leave(scope_all, 1, PidOn1),
+    ok = syn:leave(scope_all, 1.0, Pid),
+    ok = syn:leave(scope_all, {group, 2}, Pid),
+    lists:foreach(fun(Node) ->
+        syn_test_suite_helper:assert_wait(
+            [{PidOn1, float_meta_on_1}],
+            fun() -> rpc:call(Node, syn, members, [scope_all, 1.0]) end
+        ),
+        syn_test_suite_helper:assert_wait(
+            [],
+            fun() -> rpc:call(Node, syn, members, [scope_all, {group, 2}]) end
+        ),
+        [{Pid, int_meta}] = rpc:call(Node, syn, members, [scope_all, 1]),
+        [{Pid, same_meta}] = rpc:call(Node, syn, members, [scope_all, {group, 2.0}])
+    end, Nodes),
+
+    %% a process that dies leaves both
+    ok = syn:join(scope_all, 1.0, Pid, float_meta),
+    syn_test_suite_helper:kill_process(Pid),
+    lists:foreach(fun(Node) ->
+        syn_test_suite_helper:assert_wait(
+            [],
+            fun() -> rpc:call(Node, syn, members, [scope_all, 1]) end
+        ),
+        syn_test_suite_helper:assert_wait(
+            [{PidOn1, float_meta_on_1}],
+            fun() -> rpc:call(Node, syn, members, [scope_all, 1.0]) end
+        ),
+        syn_test_suite_helper:assert_wait(
+            2,
+            fun() -> rpc:call(Node, syn, group_count, [scope_all]) end
+        )
+    end, Nodes).
+
+two_nodes_group_names_through_sync_restart_and_node_down(Config) ->
+    %% Group names that are kept in the tables in another form than their own are the names that a node gets with
+    %% a sync, that a restarted scope process finds, and that the callbacks are called with.
+
+    SlaveNode1 = proplists:get_value(syn_slave_1, Config),
+    Nodes = [node(), SlaveNode1],
+    TestPid = self(),
+    Names = ['_', {'$1', b}, #{k => 1}, #{}, 1.0, 1, {a, [2.5]}, fun erlang:node/0, plain],
+    AssertReceived = fun(Messages) ->
+        lists:foreach(fun(Message) ->
+            receive Message -> ok after 5000 -> ct:fail("Missing message: ~p", [Message]) end
+        end, Messages)
+    end,
+    AssertMembers = fun(Pid) ->
+        lists:foreach(fun(Node) ->
+            lists:foreach(fun(Name) ->
+                syn_test_suite_helper:assert_wait(
+                    {Name, [{Pid, {recipient, TestPid, Name}}]},
+                    fun() -> {Name, rpc:call(Node, syn, members, [scope_all, Name])} end
+                )
+            end, Names),
+            true = length(Names) =:= rpc:call(Node, syn, group_count, [scope_all]),
+            true = lists:all(fun(Name) -> lists:member(Name, Names) end, rpc:call(Node, syn, group_names, [scope_all]))
+        end, Nodes)
+    end,
+
+    [ok = rpc:call(Node, syn, start, []) || Node <- Nodes],
+    [ok = rpc:call(Node, syn, set_event_handler, [syn_test_event_handler_callbacks]) || Node <- Nodes],
+
+    %% the slave gets to the scope after the joins: it gets the groups with the sync
+    ok = syn:add_node_to_scopes([scope_all]),
+    Pid = syn_test_suite_helper:start_process(),
+    [ok = syn:join(scope_all, Name, Pid, {recipient, TestPid, Name}) || Name <- Names],
+    AssertReceived([{on_process_joined, node(), scope_all, Name, Pid, Name, normal} || Name <- Names]),
+    ok = rpc:call(SlaveNode1, syn, add_node_to_scopes, [[scope_all]]),
+    AssertReceived([
+        {on_process_joined, SlaveNode1, scope_all, Name, Pid, Name, {syn_remote_scope_node_up, scope_all, node()}}
+        || Name <- Names
+    ]),
+    AssertMembers(Pid),
+
+    %% the scope process restarts: it finds the groups of its node, and monitors the process again
+    ScopePid = whereis(syn_pg_scope_all),
+    syn_test_suite_helper:kill_process(ScopePid),
+    syn_test_suite_helper:assert_wait(
+        true,
+        fun() -> is_pid(whereis(syn_pg_scope_all)) andalso whereis(syn_pg_scope_all) =/= ScopePid end
+    ),
+    syn_test_suite_helper:assert_scope_subcluster(pg, node(), scope_all, [SlaveNode1]),
+    syn_test_suite_helper:assert_scope_subcluster(pg, SlaveNode1, scope_all, [node()]),
+    AssertMembers(Pid),
+    syn_test_suite_helper:kill_process(Pid),
+    AssertReceived([{on_process_left, Node, scope_all, Name, Pid, Name, killed} || Node <- Nodes, Name <- Names]),
+    [syn_test_suite_helper:assert_wait(0, fun() -> rpc:call(Node, syn, group_count, [scope_all]) end) || Node <- Nodes],
+
+    %% the node of the process goes: the groups go with it
+    PidOn1 = syn_test_suite_helper:start_process(SlaveNode1),
+    [ok = syn:join(scope_all, Name, PidOn1, {recipient, TestPid, Name}) || Name <- Names],
+    AssertMembers(PidOn1),
+    ok = rpc:call(SlaveNode1, syn, stop, []),
+    AssertReceived([
+        {on_process_left, node(), scope_all, Name, PidOn1, Name, {syn_remote_scope_node_down, scope_all, SlaveNode1}}
+        || Name <- Names
+    ]),
+    syn_test_suite_helper:assert_wait(0, fun() -> syn:group_count(scope_all) end).
 
 three_nodes_discover(Config) ->
     %% get slaves

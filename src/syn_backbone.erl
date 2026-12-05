@@ -33,6 +33,7 @@
 -export([get_table_name/2]).
 -export([save_process_name/2, get_process_name/1]).
 -export([is_strict_mode/0]).
+-export([is_exact_term/1]).
 
 %% gen_server callbacks
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
@@ -164,6 +165,25 @@ code_change(_OldVsn, State, _Extra) ->
 %% ===================================================================
 %% Internal
 %% ===================================================================
+%% true when a match pattern and the == of an ordered_set key both compare the term as =:= does: it holds no atom
+%% that a match pattern reads as a wildcard or a variable ('_', '$1'), no map, which a pattern matches by subset,
+%% no float, which == takes for the integer of the same value, and no fun, whose environment can hold any of these.
+%% An atom starts with $ when it sorts from '$' up to '%', the character that follows.
+-spec is_exact_term(term()) -> boolean().
+is_exact_term(Term) when is_integer(Term); is_bitstring(Term); is_pid(Term) -> true;
+is_exact_term(Term) when is_atom(Term) -> Term =/= '_' andalso (Term < '$' orelse Term >= '%');
+is_exact_term(Term) when is_tuple(Term) -> is_exact_tuple(Term, tuple_size(Term));
+is_exact_term([Head | Tail]) when is_integer(Head) -> is_exact_term(Tail);
+is_exact_term([Head | Tail]) -> is_exact_term(Head) andalso is_exact_term(Tail);
+is_exact_term([]) -> true;
+is_exact_term(Term) when is_reference(Term); is_port(Term) -> true;
+is_exact_term(_) -> false.
+
+-spec is_exact_tuple(tuple(), non_neg_integer()) -> boolean().
+is_exact_tuple(_Tuple, 0) -> true;
+is_exact_tuple(Tuple, Index) ->
+    is_exact_term(element(Index, Tuple)) andalso is_exact_tuple(Tuple, Index - 1).
+
 -spec ensure_table_existence(Type :: ets:table_type(), TableId :: atom(), Scope :: atom()) -> any().
 ensure_table_existence(Type, TableId, Scope) ->
     %% build name

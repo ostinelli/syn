@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Upgrading
+The `syn` application has to be restarted to run this version: its code can't be loaded into a running 3.5.0 node.
+A 3.5.0 node keeps reading the group names that hold a float, `'_'`, an atom that starts with `$` or a map the way
+it did.
+Nodes running this version and nodes running 3.5.0 sync with each other.
+
+### Fixed
+* A group name that holds `'_'`, an atom that starts with `$` such as `'$1'`, or a map was read as a pattern:
+  `syn:members(Scope, '_')` returned the members of every group, `{'$1', b}` matched the group `{a, b}`, and
+  `#{k => 1}` matched the group `#{k => 1, j => 2}`. This affected `members/2`, `member/3`, `member_count/2,3`,
+  `local_members/2`, `local_member_count/2`, `publish/3`, `local_publish/3` and `multi_call/3,4`. These names are
+  groups like any other.
+* Two group names that compare equal without matching, such as `1` and `1.0`, were one group for some calls and two
+  for others. A process that joined both was only in the last one, `is_member/3` and `members/2` disagreed,
+  leaving one left the other, and `group_names/1,2` and `group_count/1,2` counted the two as one. They are two
+  groups, as they are two names in the registry.
+* Registering a process with a name that holds `'_'`, an atom that starts with `$`, or a map made the node lose
+  track of the other names of the process that the pattern matched. Unregistering such a name removed these other
+  names from the node without telling the other nodes, and could stop the node from noticing that the process died.
+
 ## 3.5.0 (2026-11-28)
 
 ### Upgrading

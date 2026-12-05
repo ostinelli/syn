@@ -46,10 +46,14 @@
     Meta :: term(),
     Time :: integer()
 }.
+-type syn_pg_group_key() :: (GroupName :: term()) | {float(), EscapedGroupName :: term()}.
 -type syn_pg_entry() :: {
     {
-        GroupName :: term(),
+        GroupKey :: syn_pg_group_key(),
         Pid :: pid()
+    } | {
+        Pid :: pid(),
+        GroupKey :: syn_pg_group_key()
     },
     Meta :: term(),
     Time :: integer(),

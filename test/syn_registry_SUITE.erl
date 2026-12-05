@@ -36,6 +36,7 @@
     one_node_via_register_unregister/1,
     one_node_via_register_unregister_with_metadata/1,
     one_node_strict_mode/1,
+    one_node_names_are_not_patterns/1,
     one_node_repeated_restart/1,
     one_node_scope_stop_stops_sender/1
 ]).
@@ -118,6 +119,7 @@ groups() ->
             one_node_via_register_unregister,
             one_node_via_register_unregister_with_metadata,
             one_node_strict_mode,
+            one_node_names_are_not_patterns,
             one_node_repeated_restart,
             one_node_scope_stop_stops_sender
         ]},
@@ -332,6 +334,44 @@ one_node_strict_mode(_Config) ->
     {Self, new_metadata} = syn:lookup(scope, "strict-true"),
     ok = syn:register(scope, "strict-true", Self),
     {Self, undefined} = syn:lookup(scope, "strict-true").
+
+one_node_names_are_not_patterns(_Config) ->
+    %% A name is any term, including the ones that a match pattern reads as a wildcard: '_', '$1' and maps.
+    %% Registering and unregistering one of them leaves the other names of the process alone.
+
+    ok = syn:start(),
+    ok = syn:add_node_to_scopes([scope]),
+
+    Pid = syn_test_suite_helper:start_process(),
+    PlainNames = [plain, {a, b}, #{k => 1, j => 2}, 1],
+    PatternNames = ['_', '$1', {'$1', b}, {'_', b}, #{}, #{k => 1}, 1.0],
+    lists:foreach(fun(Name) -> ok = syn:register(scope, Name, Pid, {meta, Name}) end, PlainNames),
+
+    lists:foreach(fun(Name) ->
+        {Name, undefined} = {Name, syn:lookup(scope, Name)},
+        {Name, {error, undefined}} = {Name, syn:unregister(scope, Name)},
+        ok = syn:register(scope, Name, Pid, {meta, Name}),
+        %% a second time, with another meta
+        ok = syn:register(scope, Name, Pid, {new_meta, Name}),
+        {Name, {Pid, {new_meta, Name}}} = {Name, syn:lookup(scope, Name)},
+        lists:foreach(fun(PlainName) ->
+            {PlainName, {Pid, {meta, PlainName}}} = {PlainName, syn:lookup(scope, PlainName)}
+        end, PlainNames)
+    end, PatternNames),
+    true = length(PlainNames) + length(PatternNames) =:= syn:registry_count(scope),
+
+    lists:foreach(fun(Name) ->
+        ok = syn:unregister(scope, Name),
+        {Name, undefined} = {Name, syn:lookup(scope, Name)},
+        lists:foreach(fun(PlainName) ->
+            {PlainName, {Pid, {meta, PlainName}}} = {PlainName, syn:lookup(scope, PlainName)}
+        end, PlainNames)
+    end, PatternNames),
+    true = length(PlainNames) =:= syn:registry_count(scope),
+
+    %% the process is still monitored: its names go when it dies
+    syn_test_suite_helper:kill_process(Pid),
+    syn_test_suite_helper:assert_wait(0, fun() -> syn:registry_count(scope) end).
 
 one_node_repeated_restart(_Config) ->
     %% start syn

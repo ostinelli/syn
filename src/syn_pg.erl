@@ -109,7 +109,7 @@ do_member_count(Scope, GroupName, NodeParam) ->
 
         TableByName ->
             ets:select_count(TableByName, [{
-                {{GroupName, '$1'}, '_', '_', '_', NodeParam},
+                {{group_key(GroupName), '$1'}, '_', '_', '_', NodeParam},
                 [],
                 [true]
             }])
@@ -149,7 +149,7 @@ do_get_members(Scope, GroupName, Pid, Node) ->
 
         TableByName ->
             ets:select(TableByName, [{
-                {{GroupName, PidParam}, '$3', '_', '_', NodeParam},
+                {{group_key(GroupName), PidParam}, '$3', '_', '_', NodeParam},
                 [],
                 [{{PidParam, '$3'}}]
             }])
@@ -223,37 +223,33 @@ leave(Scope, GroupName, Pid) ->
 
 -spec count(Scope :: atom()) -> non_neg_integer().
 count(Scope) ->
-    Set = group_names_ordset(Scope, '_'),
-    ordsets:size(Set).
+    length(group_keys(Scope, '_')).
 
 -spec count(Scope :: atom(), Node :: node()) -> non_neg_integer().
 count(Scope, Node) ->
-    Set = group_names_ordset(Scope, Node),
-    ordsets:size(Set).
+    length(group_keys(Scope, Node)).
 
 -spec group_names(Scope :: atom()) -> [GroupName :: term()].
 group_names(Scope) ->
-    Set = group_names_ordset(Scope, '_'),
-    ordsets:to_list(Set).
+    group_names_of_keys(group_keys(Scope, '_')).
 
 -spec group_names(Scope :: atom(), Node :: node()) -> [GroupName :: term()].
 group_names(Scope, Node) ->
-    Set = group_names_ordset(Scope, Node),
-    ordsets:to_list(Set).
+    group_names_of_keys(group_keys(Scope, Node)).
 
--spec group_names_ordset(Scope :: atom(), Node :: node()) -> ordsets:ordset(GroupName :: term()).
-group_names_ordset(Scope, NodeParam) ->
+-spec group_keys(Scope :: atom(), Node :: node()) -> [GroupKey :: syn_pg_group_key()].
+group_keys(Scope, NodeParam) ->
     case syn_backbone:get_table_name(syn_pg_by_name, Scope) of
         undefined ->
             error({invalid_scope, Scope});
 
         TableByName ->
-            DuplicatedGroups = ets:select(TableByName, [{
+            DuplicatedGroupKeys = ets:select(TableByName, [{
                 {{'$1', '_'}, '_', '_', '_', NodeParam},
                 [],
                 ['$1']
             }]),
-            ordsets:from_list(DuplicatedGroups)
+            lists:usort(DuplicatedGroupKeys)
     end.
 
 -spec publish(Scope :: atom(), GroupName :: term(), Message :: term()) -> {ok, RecipientCount :: non_neg_integer()}.
@@ -414,9 +410,10 @@ handle_info({'DOWN', _MRef, process, Pid, Reason}, #state{
                            event => unknown_down, pid => Pid, reason => Reason});
 
         Entries ->
-            lists:foreach(fun({{_Pid, GroupName}, Meta, _, _, _}) ->
+            lists:foreach(fun({{_Pid, GroupKey}, Meta, _, _, _}) ->
+                GroupName = group_name(GroupKey),
                 %% remove from table
-                remove_from_local_table(GroupName, Pid, TableByName, TableByPid),
+                remove_key_from_local_table(GroupKey, Pid, TableByName, TableByPid),
                 %% callback
                 syn_event_handler:call_event_handler(on_process_left, [Scope, GroupName, Pid, Meta, Reason]),
                 %% broadcast
@@ -604,13 +601,144 @@ do_join_on_node(GroupName, Pid, PreviousMeta, Meta, MRef, Reason, RequesterNode,
     %% return
     {ok, {CallbackMethod, PreviousMeta, Meta, Time}}.
 
+%% ----------------------------------------------------------------------------------------------------------
+%% Group names in the keys of the tables
+%% ----------------------------------------------------------------------------------------------------------
+%% The keys of the two tables are {GroupName, Pid} and {Pid, GroupName}. The tables are ordered_set, and they are
+%% read with match specs that have the group name in their head. Both read some names as something else:
+%%
+%%   * An ordered_set compares keys with ==, to which a float and the integer of the same value are one key:
+%%     {1, Pid} and {1.0, Pid} can't both be in the table.
+%%   * A match spec head reads '_' as anything, an atom such as '$1' as a variable, and a map as any map that has
+%%     these keys: the head {'_', Pid} matches every group, and #{a => 1} matches the group #{a => 1, b => 2}.
+%%
+%% Two names are one group only when they match (=:=). A name that holds none of the above is its own key, which is
+%% the case of almost every name: an atom, an integer, a binary, a string, a pid, and the tuples and lists of these.
+%% syn_backbone:is_exact_term/1 tells these names from the others.
+%%
+%% Any other name goes in the key as {0.5, EscapedGroupName}. In the escaped name the parts that get misread are
+%% replaced, each with a tuple that starts with 0.5, and the rest of the name is as it was:
+%%
+%%   a float                         1.0         {0.5, f, <<1.0/float>>}
+%%   '_', or an atom starting with $ '$1'        {0.5, a, <<"$1">>}
+%%   a map                           #{a => 1}   {0.5, m, [{a, 1}]}       the escaped pairs, sorted
+%%   a fun                           Fun         {0.5, u, Fun, EscapedEnvironment}
+%%
+%% For example:
+%%
+%%   group name       key
+%%   {room, 42}       {room, 42}
+%%   1                1
+%%   1.0              {0.5, {0.5, f, <<1.0/float>>}}
+%%   '_'              {0.5, {0.5, a, <<"_">>}}
+%%   {'$1', b}        {0.5, {{0.5, a, <<"$1">>}, b}}
+%%   #{id => 7}       {0.5, {0.5, m, [{id, 7}]}}
+%%   {room, 2.5}      {0.5, {room, {0.5, f, <<2.5/float>>}}}
+%%   {0.5, x}         {0.5, {{0.5, f, <<0.5/float>>}, x}}
+%%
+%% Why 0.5. What marks an escaped part has to be something that a name that is its own key can't hold, and that
+%% the tables and the match specs compare exactly. Such a name holds no float, and no integer equals 0.5.
+%%
+%% Why every float is escaped, the ones that equal no integer too. With every float of the name replaced, a tuple
+%% that starts with 0.5 can only be an escaped part, and a name that holds a 0.5 of its own is told apart from it
+%% (see the last example).
+%%
+%% Why a fun is kept with its environment. The fun itself is in the escaped part, since nothing else can stand for
+%% it. But == takes two funs that differ by a 1 and a 1.0 they hold for the same key: their escaped environments,
+%% next to them, differ.
+%%
+%% The pairs of a map are sorted in term order, for two maps that match to get the same key. That order depends
+%% on the name of the node for the references of the node next to the ones of another node: a map that has both
+%% among its keys gets another key once the node takes another name, when distribution starts after the join.
+%%
+%% The name is escaped when a key is made (group_key/1) and unescaped when a name is read from a key
+%% (group_name/1), so the rest of the module, the other nodes and the callbacks only see group names.
+-spec group_key(GroupName :: term()) -> GroupKey :: syn_pg_group_key().
+group_key(GroupName) ->
+    case syn_backbone:is_exact_term(GroupName) of
+        true -> GroupName;
+        false -> {0.5, escape_group_name(GroupName)}
+    end.
+
+-spec group_name(GroupKey :: syn_pg_group_key()) -> GroupName :: term().
+group_name({Float, EscapedGroupName}) when is_float(Float) -> unescape_group_name(EscapedGroupName);
+group_name(GroupName) -> GroupName.
+
+%% Replaces the parts of a group name that the tables or the match specs misread, see above. A tuple and a list
+%% are rebuilt with their elements escaped, and anything else is returned as it is.
+-spec escape_group_name(term()) -> term().
+escape_group_name(Term) when is_float(Term) ->
+    {0.5, f, <<Term/float>>};
+escape_group_name(Term) when is_atom(Term) ->
+    case syn_backbone:is_exact_term(Term) of
+        true -> Term;
+        false -> {0.5, a, atom_to_binary(Term)}
+    end;
+escape_group_name(Term) when is_tuple(Term) ->
+    list_to_tuple([escape_group_name(Element) || Element <- tuple_to_list(Term)]);
+escape_group_name([Head | Tail]) ->
+    [escape_group_name(Head) | escape_group_name(Tail)];
+escape_group_name(Term) when is_map(Term) ->
+    {0.5, m, lists:sort([{escape_group_name(Key), escape_group_name(Value)} || Key := Value <- Term])};
+escape_group_name(Term) when is_function(Term) ->
+    {env, Env} = erlang:fun_info(Term, env),
+    {0.5, u, Term, escape_group_name(Env)};
+escape_group_name(Term) ->
+    Term.
+
+%% The group name that escape_group_name/1 was given. A tuple that starts with 0.5 is an escaped part, any other
+%% tuple and a list are rebuilt with their elements unescaped.
+-spec unescape_group_name(term()) -> term().
+unescape_group_name({0.5, f, <<Float/float>>}) ->
+    Float;
+unescape_group_name({0.5, a, AtomBin}) ->
+    binary_to_atom(AtomBin);
+unescape_group_name({0.5, m, Pairs}) ->
+    maps:from_list([{unescape_group_name(Key), unescape_group_name(Value)} || {Key, Value} <- Pairs]);
+unescape_group_name({0.5, u, Fun, _EscapedEnv}) ->
+    Fun;
+unescape_group_name(Term) when is_tuple(Term) ->
+    list_to_tuple([unescape_group_name(Element) || Element <- tuple_to_list(Term)]);
+unescape_group_name([Head | Tail]) ->
+    [unescape_group_name(Head) | unescape_group_name(Tail)];
+unescape_group_name(Term) ->
+    Term.
+
+%% the list itself when no key in it holds an escaped group name, which is the usual case
+-spec group_names_of_keys([GroupKey :: syn_pg_group_key()]) -> [GroupName :: term()].
+group_names_of_keys(GroupKeys) ->
+    case has_escaped_group_key(GroupKeys) of
+        true -> [group_name(GroupKey) || GroupKey <- GroupKeys];
+        false -> GroupKeys
+    end.
+
+-spec has_escaped_group_key([GroupKey :: syn_pg_group_key()]) -> boolean().
+has_escaped_group_key([{Float, _} | _]) when is_float(Float) -> true;
+has_escaped_group_key([_ | GroupKeys]) -> has_escaped_group_key(GroupKeys);
+has_escaped_group_key([]) -> false.
+
+%% the keys that hold an escaped group name are next to each other in the table, which makes this a lookup
+-spec has_escaped_group_key_in_table(TableByName :: atom()) -> boolean().
+has_escaped_group_key_in_table(TableByName) ->
+    ets:select(TableByName, [{
+        {{{0.5, '_'}, '_'}, '_', '_', '_', '_'},
+        [],
+        [true]
+    }], 1) =/= '$end_of_table'.
+
+%% Called by the scope process, the only one that writes to the tables: what the table holds when it gets checked
+%% for escaped group names is what the select read.
 -spec get_pg_tuples_for_node(Node :: node(), TableByName :: atom()) -> [syn_pg_tuple()].
 get_pg_tuples_for_node(Node, TableByName) ->
-    ets:select(TableByName, [{
+    PgKeyTuples = ets:select(TableByName, [{
         {{'$1', '$2'}, '$3', '$4', '_', Node},
         [],
         [{{'$1', '$2', '$3', '$4'}}]
-    }]).
+    }]),
+    case has_escaped_group_key_in_table(TableByName) of
+        true -> [{group_name(GroupKey), Pid, Meta, Time} || {GroupKey, Pid, Meta, Time} <- PgKeyTuples];
+        false -> PgKeyTuples
+    end.
 
 -spec find_monitor_for_pid(Pid :: pid(), TableByPid :: atom()) -> reference() | undefined.
 find_monitor_for_pid(Pid, TableByPid) when is_pid(Pid) ->
@@ -628,7 +756,7 @@ find_monitor_for_pid(Pid, TableByPid) when is_pid(Pid) ->
 -spec find_pg_entry_by_name_and_pid(GroupName :: term(), Pid :: pid(), TableByName :: atom()) ->
     Entry :: syn_pg_entry() | undefined.
 find_pg_entry_by_name_and_pid(GroupName, Pid, TableByName) ->
-    case ets:lookup(TableByName, {GroupName, Pid}) of
+    case ets:lookup(TableByName, {group_key(GroupName), Pid}) of
         [] -> undefined;
         [Entry] -> Entry
     end.
@@ -670,9 +798,9 @@ maybe_demonitor(Pid, TableByPid) ->
     TableByPid :: atom()
 ) -> true.
 add_to_local_table(GroupName, Pid, Meta, Time, MRef, TableByName, TableByPid) ->
-    %% insert
-    ets:insert(TableByName, {{GroupName, Pid}, Meta, Time, MRef, node(Pid)}),
-    ets:insert(TableByPid, {{Pid, GroupName}, Meta, Time, MRef, node(Pid)}).
+    GroupKey = group_key(GroupName),
+    ets:insert(TableByName, {{GroupKey, Pid}, Meta, Time, MRef, node(Pid)}),
+    ets:insert(TableByPid, {{Pid, GroupKey}, Meta, Time, MRef, node(Pid)}).
 
 -spec remove_from_local_table(
     GroupName :: term(),
@@ -681,8 +809,17 @@ add_to_local_table(GroupName, Pid, Meta, Time, MRef, TableByName, TableByPid) ->
     TableByPid :: atom()
 ) -> true.
 remove_from_local_table(GroupName, Pid, TableByName, TableByPid) ->
-    true = ets:delete(TableByName, {GroupName, Pid}),
-    true = ets:delete(TableByPid, {Pid, GroupName}).
+    remove_key_from_local_table(group_key(GroupName), Pid, TableByName, TableByPid).
+
+-spec remove_key_from_local_table(
+    GroupKey :: syn_pg_group_key(),
+    Pid :: pid(),
+    TableByName :: atom(),
+    TableByPid :: atom()
+) -> true.
+remove_key_from_local_table(GroupKey, Pid, TableByName, TableByPid) ->
+    true = ets:delete(TableByName, {GroupKey, Pid}),
+    true = ets:delete(TableByPid, {Pid, GroupKey}).
 
 -spec purge_pg_for_remote_nodes(Scope :: atom(), TableByName :: atom(), TableByPid :: atom()) -> any().
 purge_pg_for_remote_nodes(Scope, TableByName, TableByPid) ->
@@ -726,15 +863,18 @@ reconcile_remote_pg_snapshot(Node, PgTuplesOfRemoteNode, #state{
             ok;
 
         _ ->
-            %% gb_sets compares with == like the ordered_set tables do, so 1 and 1.0 are the same group here too
-            SnapshotKeys = gb_sets:from_list([{GroupName, Pid} || {GroupName, Pid, _Meta, _Time} <- PgTuplesOfRemoteNode]),
-            lists:foreach(fun({GroupName, Pid, Meta}) ->
-                case gb_sets:is_element({GroupName, Pid}, SnapshotKeys) of
+            SnapshotKeys = maps:from_keys(
+                [{group_key(GroupName), Pid} || {GroupName, Pid, _Meta, _Time} <- PgTuplesOfRemoteNode],
+                []
+            ),
+            lists:foreach(fun({GroupKey, Pid, Meta}) ->
+                case maps:is_key({GroupKey, Pid}, SnapshotKeys) of
                     true ->
                         ok;
 
                     false ->
-                        remove_from_local_table(GroupName, Pid, TableByName, TableByPid),
+                        GroupName = group_name(GroupKey),
+                        remove_key_from_local_table(GroupKey, Pid, TableByName, TableByPid),
                         syn_event_handler:call_event_handler(on_process_left,
                             [Scope, GroupName, Pid, Meta, {syn_remote_scope_node_up, Scope, Node}]
                         )
