@@ -28,7 +28,7 @@
 -behaviour(syn_gen_scope).
 
 %% API
--export([start_link/1]).
+-export([start_link/2]).
 -export([subcluster_nodes/1]).
 -export([join/4]).
 -export([leave/3]).
@@ -74,10 +74,10 @@
 %% ===================================================================
 %% API
 %% ===================================================================
--spec start_link(Scope :: atom()) ->
+-spec start_link(Scope :: atom(), Options :: syn_scope_options()) ->
     {ok, Pid :: pid()} | {error, {already_started, Pid :: pid()}} | {error, Reason :: term()}.
-start_link(Scope) when is_atom(Scope) ->
-    syn_gen_scope:start_link(?MODULE, ?MODULE_LOG_NAME, Scope).
+start_link(Scope, Options) when is_atom(Scope) ->
+    syn_gen_scope:start_link(?MODULE, ?MODULE_LOG_NAME, Scope, Options).
 
 -spec subcluster_nodes(Scope :: atom()) -> [node()].
 subcluster_nodes(Scope) ->
@@ -295,14 +295,10 @@ multi_call_reply({CallerPid, Ref}, Reply) ->
 %% Init
 %% ----------------------------------------------------------------------------------------------------------
 -spec init(#state{}) -> {ok, HandlerState :: term()}.
-init(#state{
-    scope = Scope,
-    table_by_name = TableByName,
-    table_by_pid = TableByPid
-}) ->
+init(State) ->
     %% purge remote & rebuild
-    purge_pg_for_remote_nodes(Scope, TableByName, TableByPid),
-    rebuild_monitors(Scope, TableByName, TableByPid),
+    purge_pg_for_remote_nodes(State),
+    rebuild_monitors(State),
     %% init
     HandlerState = #{},
     {ok, HandlerState}.
@@ -401,6 +397,7 @@ handle_info({'3.5', sync_leave_reply, ScopePid, GroupName, Pid, Meta, From}, Sta
 
 handle_info({'DOWN', _MRef, process, Pid, Reason}, #state{
     scope = Scope,
+    event_handler = EventHandler,
     table_by_name = TableByName,
     table_by_pid = TableByPid
 } = State) ->
@@ -415,7 +412,7 @@ handle_info({'DOWN', _MRef, process, Pid, Reason}, #state{
                 %% remove from table
                 remove_key_from_local_table(GroupKey, Pid, TableByName, TableByPid),
                 %% callback
-                syn_event_handler:call_event_handler(on_process_left, [Scope, GroupName, Pid, Meta, Reason]),
+                syn_event_handler:call_event_handler(EventHandler, on_process_left, [Scope, GroupName, Pid, Meta, Reason]),
                 %% broadcast
                 syn_gen_scope:broadcast({'3.5', sync_leave, self(), GroupName, Pid, Meta, Reason}, State)
             end, Entries)
@@ -444,30 +441,29 @@ save_remote_data(RemoteNode, PgTuplesOfRemoteNode, #state{scope = Scope} = State
     end, PgTuplesOfRemoteNode).
 
 -spec purge_local_data_for_node(Node :: node(), State :: term()) -> any().
-purge_local_data_for_node(Node, #state{
-    scope = Scope,
-    table_by_name = TableByName,
-    table_by_pid = TableByPid
-}) ->
-    purge_pg_for_remote_node(Scope, Node, TableByName, TableByPid).
+purge_local_data_for_node(Node, State) ->
+    purge_pg_for_remote_node(Node, State).
 
 %% ===================================================================
 %% Internal
 %% ===================================================================
--spec rebuild_monitors(Scope :: atom(), TableByName :: atom(), TableByPid :: atom()) -> ok.
-rebuild_monitors(Scope, TableByName, TableByPid) ->
+-spec rebuild_monitors(#state{}) -> ok.
+rebuild_monitors(#state{table_by_name = TableByName} = State) ->
     PgTuples = get_pg_tuples_for_node(node(), TableByName),
-    do_rebuild_monitors(PgTuples, #{}, Scope, TableByName, TableByPid).
+    do_rebuild_monitors(PgTuples, #{}, State).
 
 -spec do_rebuild_monitors(
     [syn_pg_tuple()],
     #{pid() => reference()},
-    Scope :: atom(),
-    TableByName :: atom(),
-    TableByPid :: atom()
+    #state{}
 ) -> ok.
-do_rebuild_monitors([], _, _, _, _) -> ok;
-do_rebuild_monitors([{GroupName, Pid, Meta, Time} | T], NewMRefs, Scope, TableByName, TableByPid) ->
+do_rebuild_monitors([], _, _) -> ok;
+do_rebuild_monitors([{GroupName, Pid, Meta, Time} | T], NewMRefs, #state{
+    scope = Scope,
+    event_handler = EventHandler,
+    table_by_name = TableByName,
+    table_by_pid = TableByPid
+} = State) ->
     remove_from_local_table(GroupName, Pid, TableByName, TableByPid),
     case is_process_alive(Pid) of
         true ->
@@ -475,19 +471,19 @@ do_rebuild_monitors([{GroupName, Pid, Meta, Time} | T], NewMRefs, Scope, TableBy
                 error ->
                     MRef = erlang:monitor(process, Pid),
                     add_to_local_table(GroupName, Pid, Meta, Time, MRef, TableByName, TableByPid),
-                    do_rebuild_monitors(T, maps:put(Pid, MRef, NewMRefs), Scope, TableByName, TableByPid);
+                    do_rebuild_monitors(T, maps:put(Pid, MRef, NewMRefs), State);
 
                 {ok, MRef} ->
                     add_to_local_table(GroupName, Pid, Meta, Time, MRef, TableByName, TableByPid),
-                    do_rebuild_monitors(T, NewMRefs, Scope, TableByName, TableByPid)
+                    do_rebuild_monitors(T, NewMRefs, State)
             end;
 
         _ ->
             %% process died meanwhile, callback
             %% the remote callbacks will have been called when the scope process crash triggered them
-            syn_event_handler:call_event_handler(on_process_left, [Scope, GroupName, Pid, Meta, undefined]),
+            syn_event_handler:call_event_handler(EventHandler, on_process_left, [Scope, GroupName, Pid, Meta, undefined]),
             %% loop
-            do_rebuild_monitors(T, NewMRefs, Scope, TableByName, TableByPid)
+            do_rebuild_monitors(T, NewMRefs, State)
     end.
 
 -spec join_or_update_on_node(
@@ -553,6 +549,7 @@ join_or_update_on_node(RequesterNode, GroupName, Pid, MetaOrFun, #state{
     {ok, Meta :: term()} | {error, Reason :: term()}.
 leave_on_node(RequesterNode, GroupName, Pid, #state{
     scope = Scope,
+    event_handler = EventHandler,
     table_by_name = TableByName,
     table_by_pid = TableByPid
 } = State) ->
@@ -566,7 +563,7 @@ leave_on_node(RequesterNode, GroupName, Pid, #state{
             %% remove from table
             remove_from_local_table(GroupName, Pid, TableByName, TableByPid),
             %% callback
-            syn_event_handler:call_event_handler(on_process_left, [Scope, GroupName, Pid, Meta, normal]),
+            syn_event_handler:call_event_handler(EventHandler, on_process_left, [Scope, GroupName, Pid, Meta, normal]),
             %% broadcast
             syn_gen_scope:broadcast({'3.5', sync_leave, self(), GroupName, Pid, Meta, normal}, [RequesterNode], State),
             %% return
@@ -587,6 +584,7 @@ leave_on_node(RequesterNode, GroupName, Pid, #state{
     {ok, {CallbackMethod :: atom(), PreviousMeta :: term(), Meta :: term(), Time :: integer()}}.
 do_join_on_node(GroupName, Pid, PreviousMeta, Meta, MRef, Reason, RequesterNode, CallbackMethod, #state{
     scope = Scope,
+    event_handler = EventHandler,
     table_by_name = TableByName,
     table_by_pid = TableByPid
 } = State) ->
@@ -594,8 +592,8 @@ do_join_on_node(GroupName, Pid, PreviousMeta, Meta, MRef, Reason, RequesterNode,
     %% add to local table
     add_to_local_table(GroupName, Pid, Meta, Time, MRef, TableByName, TableByPid),
     %% callback
-    syn_event_handler:call_event_handler(CallbackMethod, [Scope, GroupName, Pid, Meta, Reason]),
-    syn_event_handler:call_event_handler(CallbackMethod, [Scope, GroupName, Pid, PreviousMeta, Meta, normal]),
+    syn_event_handler:call_event_handler(EventHandler, CallbackMethod, [Scope, GroupName, Pid, Meta, Reason]),
+    syn_event_handler:call_event_handler(EventHandler, CallbackMethod, [Scope, GroupName, Pid, PreviousMeta, Meta, normal]),
     %% broadcast
     syn_gen_scope:broadcast({'3.5', sync_join, self(), GroupName, Pid, Meta, Time, Reason}, [RequesterNode], State),
     %% return
@@ -821,8 +819,8 @@ remove_key_from_local_table(GroupKey, Pid, TableByName, TableByPid) ->
     true = ets:delete(TableByName, {GroupKey, Pid}),
     true = ets:delete(TableByPid, {Pid, GroupKey}).
 
--spec purge_pg_for_remote_nodes(Scope :: atom(), TableByName :: atom(), TableByPid :: atom()) -> any().
-purge_pg_for_remote_nodes(Scope, TableByName, TableByPid) ->
+-spec purge_pg_for_remote_nodes(#state{}) -> any().
+purge_pg_for_remote_nodes(#state{table_by_name = TableByName} = State) ->
     LocalNode = node(),
     DuplicatedRemoteNodes = ets:select(TableByName, [{
         {{'_', '_'}, '_', '_', '_', '$6'},
@@ -831,15 +829,20 @@ purge_pg_for_remote_nodes(Scope, TableByName, TableByPid) ->
     }]),
     RemoteNodes = ordsets:from_list(DuplicatedRemoteNodes),
     ordsets:fold(fun(RemoteNode, _) ->
-        purge_pg_for_remote_node(Scope, RemoteNode, TableByName, TableByPid)
+        purge_pg_for_remote_node(RemoteNode, State)
     end, undefined, RemoteNodes).
 
--spec purge_pg_for_remote_node(Scope :: atom(), Node :: atom(), TableByName :: atom(), TableByPid :: atom()) -> true.
-purge_pg_for_remote_node(Scope, Node, TableByName, TableByPid) when Node =/= node() ->
+-spec purge_pg_for_remote_node(Node :: atom(), #state{}) -> true.
+purge_pg_for_remote_node(Node, #state{
+    scope = Scope,
+    event_handler = EventHandler,
+    table_by_name = TableByName,
+    table_by_pid = TableByPid
+}) when Node =/= node() ->
     %% loop elements for callback
     PgTuples = get_pg_tuples_for_node(Node, TableByName),
     lists:foreach(fun({GroupName, Pid, Meta, _Time}) ->
-        syn_event_handler:call_event_handler(on_process_left,
+        syn_event_handler:call_event_handler(EventHandler, on_process_left,
             [Scope, GroupName, Pid, Meta, {syn_remote_scope_node_down, Scope, Node}]
         )
     end, PgTuples),
@@ -850,6 +853,7 @@ purge_pg_for_remote_node(Scope, Node, TableByName, TableByPid) when Node =/= nod
 -spec reconcile_remote_pg_snapshot(Node :: node(), [syn_pg_tuple()], #state{}) -> ok.
 reconcile_remote_pg_snapshot(Node, PgTuplesOfRemoteNode, #state{
     scope = Scope,
+    event_handler = EventHandler,
     table_by_name = TableByName,
     table_by_pid = TableByPid
 }) ->
@@ -875,7 +879,7 @@ reconcile_remote_pg_snapshot(Node, PgTuplesOfRemoteNode, #state{
                     false ->
                         GroupName = group_name(GroupKey),
                         remove_key_from_local_table(GroupKey, Pid, TableByName, TableByPid),
-                        syn_event_handler:call_event_handler(on_process_left,
+                        syn_event_handler:call_event_handler(EventHandler, on_process_left,
                             [Scope, GroupName, Pid, Meta, {syn_remote_scope_node_up, Scope, Node}]
                         )
                 end
@@ -892,6 +896,7 @@ reconcile_remote_pg_snapshot(Node, PgTuplesOfRemoteNode, #state{
 ) -> any().
 handle_pg_sync(GroupName, Pid, Meta, Time, Reason, #state{
     scope = Scope,
+    event_handler = EventHandler,
     table_by_name = TableByName,
     table_by_pid = TableByPid
 }) ->
@@ -900,7 +905,7 @@ handle_pg_sync(GroupName, Pid, Meta, Time, Reason, #state{
             %% new
             add_to_local_table(GroupName, Pid, Meta, Time, undefined, TableByName, TableByPid),
             %% callback
-            syn_event_handler:call_event_handler(on_process_joined, [Scope, GroupName, Pid, Meta, Reason]);
+            syn_event_handler:call_event_handler(EventHandler, on_process_joined, [Scope, GroupName, Pid, Meta, Reason]);
 
         {{_, _}, TableMeta, _, MRef, _} ->
             %% more recent (because it comes from the same node, which means that it's sequential)
@@ -909,8 +914,8 @@ handle_pg_sync(GroupName, Pid, Meta, Time, Reason, #state{
             %% callback (call only if meta update)
             case TableMeta =/= Meta of
                 true ->
-                    syn_event_handler:call_event_handler(on_group_process_updated, [Scope, GroupName, Pid, Meta, Reason]),
-                    syn_event_handler:call_event_handler(on_group_process_updated, [Scope, GroupName, Pid, TableMeta, Meta, Reason]);
+                    syn_event_handler:call_event_handler(EventHandler, on_group_process_updated, [Scope, GroupName, Pid, Meta, Reason]),
+                    syn_event_handler:call_event_handler(EventHandler, on_group_process_updated, [Scope, GroupName, Pid, TableMeta, Meta, Reason]);
                 _ -> ok
             end
     end.
@@ -924,6 +929,7 @@ handle_pg_sync(GroupName, Pid, Meta, Time, Reason, #state{
 ) -> any().
 handle_pg_leave_sync(GroupName, Pid, Meta, Reason, #state{
     scope = Scope,
+    event_handler = EventHandler,
     table_by_name = TableByName,
     table_by_pid = TableByPid
 }) ->
@@ -936,7 +942,7 @@ handle_pg_leave_sync(GroupName, Pid, Meta, Reason, #state{
             %% remove from table
             remove_from_local_table(GroupName, Pid, TableByName, TableByPid),
             %% callback
-            syn_event_handler:call_event_handler(on_process_left, [Scope, GroupName, Pid, Meta, Reason])
+            syn_event_handler:call_event_handler(EventHandler, on_process_left, [Scope, GroupName, Pid, Meta, Reason])
     end.
 
 %% a message about Pid comes from the scope process this node knows for Pid's node

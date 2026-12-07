@@ -29,7 +29,7 @@
 
 %% API
 -export([
-    start_link/3,
+    start_link/4,
     subcluster_nodes/2,
     call/3,
     call_ordered/4,
@@ -87,9 +87,9 @@
 %% ===================================================================
 %% API
 %% ===================================================================
--spec start_link(Handler :: module(), HandlerLogName :: atom(), Scope :: atom()) ->
+-spec start_link(Handler :: module(), HandlerLogName :: atom(), Scope :: atom(), Options :: syn_scope_options()) ->
     {ok, pid()} | {error, {already_started, pid()}} | {error, Reason :: term()}.
-start_link(Handler, HandlerLogName, Scope) when is_atom(Scope) ->
+start_link(Handler, HandlerLogName, Scope, Options) when is_atom(Scope), is_map(Options) ->
     %% build name
     HandlerBin = list_to_binary(atom_to_list(Handler)),
     ScopeBin = list_to_binary(atom_to_list(Scope)),
@@ -97,7 +97,7 @@ start_link(Handler, HandlerLogName, Scope) when is_atom(Scope) ->
     %% save to lookup table
     syn_backbone:save_process_name({Handler, Scope}, ProcessName),
     %% create process
-    gen_server:start_link({local, ProcessName}, ?MODULE, [Handler, HandlerLogName, Scope, ProcessName], []).
+    gen_server:start_link({local, ProcessName}, ?MODULE, [Handler, HandlerLogName, Scope, ProcessName, Options], []).
 
 -spec subcluster_nodes(Handler :: module(), Scope :: atom()) -> [node()].
 subcluster_nodes(Handler, Scope) ->
@@ -225,7 +225,7 @@ send_ordered_result({RequesterNode, _, handled}, Message, Reply, _From, State) -
     {ok, #state{}} |
     {ok, #state{}, timeout() | hibernate | {continue, term()}} |
     {stop, Reason :: term()} | ignore.
-init([Handler, HandlerLogName, Scope, ProcessName]) ->
+init([Handler, HandlerLogName, Scope, ProcessName, Options]) ->
     %% monitor nodes
     ok = net_kernel:monitor_nodes(true),
     %% start sender process
@@ -239,6 +239,7 @@ init([Handler, HandlerLogName, Scope, ProcessName]) ->
         handler = Handler,
         handler_log_name = HandlerLogName,
         scope = Scope,
+        event_handler = maps:get(event_handler, Options, undefined),
         process_name = ProcessName,
         sender_pid = SenderPid,
         table_by_name = TableByName,
