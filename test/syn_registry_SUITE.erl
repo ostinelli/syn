@@ -37,6 +37,7 @@
     one_node_via_register_unregister_with_metadata/1,
     one_node_strict_mode/1,
     one_node_names_are_not_patterns/1,
+    one_node_one_row_by_pid_for_each_name/1,
     one_node_repeated_restart/1,
     one_node_scope_stop_stops_sender/1
 ]).
@@ -120,6 +121,7 @@ groups() ->
             one_node_via_register_unregister_with_metadata,
             one_node_strict_mode,
             one_node_names_are_not_patterns,
+            one_node_one_row_by_pid_for_each_name,
             one_node_repeated_restart,
             one_node_scope_stop_stops_sender
         ]},
@@ -334,6 +336,27 @@ one_node_strict_mode(_Config) ->
     {Self, new_metadata} = syn:lookup(scope, "strict-true"),
     ok = syn:register(scope, "strict-true", Self),
     {Self, undefined} = syn:lookup(scope, "strict-true").
+
+one_node_one_row_by_pid_for_each_name(_Config) ->
+    ok = syn:start(),
+    ok = syn:add_node_to_scopes([scope]),
+    TableByPid = syn_backbone:get_table_name(syn_registry_by_pid, scope),
+    Pid = syn_test_suite_helper:start_process(),
+
+    %% registering a name again, with another meta, replaces its row
+    ok = syn:register(scope, <<"my proc">>, Pid, meta),
+    ok = syn:register(scope, <<"my proc">>, Pid, new_meta),
+    ok = syn:register(scope, <<"other">>, Pid, meta),
+    [
+        {Pid, <<"my proc">>, new_meta, _, _, _},
+        {Pid, <<"other">>, meta, _, _, _}
+    ] = lists:sort(ets:lookup(TableByPid, Pid)),
+
+    %% unregistering a name removes its row only
+    ok = syn:unregister(scope, <<"my proc">>),
+    [{Pid, <<"other">>, meta, _, _, _}] = ets:lookup(TableByPid, Pid),
+    ok = syn:unregister(scope, <<"other">>),
+    [] = ets:lookup(TableByPid, Pid).
 
 one_node_names_are_not_patterns(_Config) ->
     %% A name is any term, including the ones that a match pattern reads as a wildcard: '_', '$1' and maps.

@@ -857,10 +857,25 @@ maybe_demonitor(Pid, TableByPid) ->
     TableByPid :: atom()
 ) -> true.
 add_to_local_table(Name, Pid, Meta, Time, MRef, TableByName, TableByPid) ->
-    %% insert
-    true = ets:insert(TableByName, {Name, Pid, Meta, Time, MRef, node(Pid)}),
-    %% since we use a table of type bag, we need to manually ensure that the key Pid, Name is unique
-    remove_from_table_by_pid(Name, Pid, TableByPid),
+    Entry = {Name, Pid, Meta, Time, MRef, node(Pid)},
+    case ets:insert_new(TableByName, Entry) of
+        true ->
+            %% a name that isn't in the table by name has no row in the table by pid either: a row by pid is
+            %% added and removed together with its row by name
+            true;
+
+        false ->
+            %% since we use a table of type bag, we need to manually ensure that the key Pid, Name is unique
+            case ets:lookup(TableByName, Name) of
+                [{_, Pid, TableMeta, TableTime, TableMRef, Node}] ->
+                    %% see remove_from_local_table/4
+                    true = ets:delete_object(TableByPid, {Pid, Name, TableMeta, TableTime, TableMRef, Node});
+
+                _ ->
+                    remove_from_table_by_pid(Name, Pid, TableByPid)
+            end,
+            true = ets:insert(TableByName, Entry)
+    end,
     true = ets:insert(TableByPid, {Pid, Name, Meta, Time, MRef, node(Pid)}).
 
 -spec remove_from_local_table(
@@ -872,10 +887,15 @@ add_to_local_table(Name, Pid, Meta, Time, MRef, TableByName, TableByPid) ->
 remove_from_local_table(Name, Pid, TableByName, TableByPid) ->
     %% the name is looked up, a pattern would read '_', '$1' and maps inside it as wildcards
     case ets:lookup(TableByName, Name) of
-        [{_, Pid, _, _, _, _}] -> true = ets:delete(TableByName, Name);
-        _ -> true
-    end,
-    remove_from_table_by_pid(Name, Pid, TableByPid).
+        [{_, Pid, Meta, Time, MRef, Node}] ->
+            true = ets:delete(TableByName, Name),
+            %% both tables hold the same fields for a registration, and removing a whole row costs less than
+            %% comparing every row of the pid with a pattern
+            true = ets:delete_object(TableByPid, {Pid, Name, Meta, Time, MRef, Node});
+
+        _ ->
+            remove_from_table_by_pid(Name, Pid, TableByPid)
+    end.
 
 %% a name that a pattern would read '_', '$1' or a map inside of as wildcards is compared in a guard
 -spec remove_from_table_by_pid(Name :: term(), Pid :: pid(), TableByPid :: atom()) -> true.

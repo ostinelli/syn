@@ -24,6 +24,9 @@ Nodes running this version and nodes running 3.5.0 sync with each other.
 * `member_count/3`, `group_count/2`, `group_names/2` and `registry_count/2` counted every node when the node given
   was `'_'`. `member/3` takes a pid only.
 
+### Changed
+* Registering and unregistering a name take less time, mostly for a process that has many names.
+
 ## 3.5.0 (2026-11-28)
 
 ### Upgrading
