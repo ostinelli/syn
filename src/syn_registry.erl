@@ -862,7 +862,7 @@ add_to_local_table(Name, Pid, Meta, Time, MRef, TableByName, TableByPid) ->
     case ets:insert_new(TableByName, Entry) of
         true ->
             %% a name that isn't in the table by name has no row in the table by pid either: a row by pid is
-            %% added and removed together with its row by name
+            %% added after its row by name and removed before it
             true;
 
         false ->
@@ -889,10 +889,13 @@ remove_from_local_table(Name, Pid, TableByName, TableByPid) ->
     %% the name is looked up, a pattern would read '_', '$1' and maps inside it as wildcards
     case ets:lookup(TableByName, Name) of
         [{_, Pid, Meta, Time, MRef, Node}] ->
-            true = ets:delete(TableByName, Name),
             %% both tables hold the same fields for a registration, and removing a whole row costs less than
             %% comparing every row of the pid with a pattern
-            true = ets:delete_object(TableByPid, {Pid, Name, Meta, Time, MRef, Node});
+            true = ets:delete_object(TableByPid, {Pid, Name, Meta, Time, MRef, Node}),
+            %% the row by name goes last, so that a scope process that dies in between leaves a row by name
+            %% without its row by pid, which rebuild_monitors/1 puts back, and never a row by pid alone, which
+            %% add_to_local_table/7 relies on
+            true = ets:delete(TableByName, Name);
 
         _ ->
             remove_from_table_by_pid(Name, Pid, TableByPid)

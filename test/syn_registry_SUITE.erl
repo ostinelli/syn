@@ -38,6 +38,7 @@
     one_node_strict_mode/1,
     one_node_names_are_not_patterns/1,
     one_node_one_row_by_pid_for_each_name/1,
+    one_node_restart_puts_back_row_by_pid/1,
     one_node_scope_options/1,
     one_node_scope_event_handler/1,
     one_node_scope_event_handler_from_config/1,
@@ -129,6 +130,7 @@ groups() ->
             one_node_strict_mode,
             one_node_names_are_not_patterns,
             one_node_one_row_by_pid_for_each_name,
+            one_node_restart_puts_back_row_by_pid,
             one_node_scope_options,
             one_node_scope_event_handler,
             one_node_scope_event_handler_from_config,
@@ -370,6 +372,35 @@ one_node_one_row_by_pid_for_each_name(_Config) ->
     ok = syn:unregister(scope, <<"my proc">>),
     [{Pid, <<"other">>, meta, _, _, _}] = ets:lookup(TableByPid, Pid),
     ok = syn:unregister(scope, <<"other">>),
+    [] = ets:lookup(TableByPid, Pid).
+
+one_node_restart_puts_back_row_by_pid(_Config) ->
+    %% A scope process that dies while it unregisters a name leaves the row by name without its row by pid.
+    %% The scope process that replaces it puts the row by pid back and monitors the process.
+    ok = syn:start(),
+    ok = syn:add_node_to_scopes([scope]),
+    TableByPid = syn_backbone:get_table_name(syn_registry_by_pid, scope),
+    Pid = syn_test_suite_helper:start_process(),
+    ok = syn:register(scope, <<"my proc">>, Pid, meta),
+
+    [RowByPid] = ets:lookup(TableByPid, Pid),
+    true = ets:delete_object(TableByPid, RowByPid),
+    ScopePid = whereis(syn_registry_scope),
+    exit(ScopePid, kill),
+    syn_test_suite_helper:assert_wait(true, fun() ->
+        NewScopePid = whereis(syn_registry_scope),
+        is_pid(NewScopePid) andalso NewScopePid =/= ScopePid
+    end),
+
+    syn_test_suite_helper:assert_wait(
+        [{Pid, <<"my proc">>, meta}],
+        fun() -> [{P, Name, Meta} || {P, Name, Meta, _, _, _} <- ets:lookup(TableByPid, Pid)] end
+    ),
+    {Pid, meta} = syn:lookup(scope, <<"my proc">>),
+
+    %% the process is monitored: its name goes when it dies
+    syn_test_suite_helper:kill_process(Pid),
+    syn_test_suite_helper:assert_wait(0, fun() -> syn:registry_count(scope) end),
     [] = ets:lookup(TableByPid, Pid).
 
 one_node_names_are_not_patterns(_Config) ->
