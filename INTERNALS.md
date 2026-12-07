@@ -86,7 +86,7 @@ the following happens:
   and `syn_pg_users` (for process groups).
     * 4 new ETS tables get created:
       * `syn_registry_by_name_users` (of type `set`).
-      * `syn_registry_by_pid_users` (of type `bag`).
+      * `syn_registry_by_pid_users` (of type `ordered_set`).
       * `syn_pg_by_name_users` (of type `ordered_set`).
       * `syn_pg_by_pid_users` (of type `ordered_set`).
 
@@ -95,15 +95,19 @@ the following happens:
       remote nodes, rebuilds the monitors for the local processes that are still alive and removes from the tables the
       ones that died meanwhile. The remote data will then get synchronized again.
 
-      The keys of the process groups tables are `{GroupName, Pid}` and `{Pid, GroupName}`. An `ordered_set` compares
+      The keys of the process groups tables are `{GroupName, Pid}` and `{Pid, GroupName}`, and the key of the
+      registry table by pid is `{Pid, Name}`: adding and removing a name or a group of a process is a write by key,
+      which takes the same time however many names and groups the process has. An `ordered_set` compares
       keys with `==`, and the match specs that read these tables take `'_'`, `'$1'` and maps for patterns. Two names
-      are the same group only when they match (`=:=`), so a group name that holds a float, an atom that is `'_'` or
-      starts with `$`, a map or a fun is kept in the key as `{0.5, EscapedGroupName}` instead of as itself. In the
+      are the same name or group only when they match (`=:=`), so a name that holds a float, an atom that is `'_'` or
+      starts with `$`, a map or a fun is kept in the key as `{0.5, EscapedName}` instead of as itself. In the
       escaped name each of these parts is a tuple that starts with `0.5`, such as `{0.5, f, <<1.0/float>>}` for `1.0`,
       and the rest of the name is as it was. `1` and `1.0` are two groups, and `'_'` is a group like any other.
 
       The tables hold what a node registered and joined under the name it had then: some calls don't return what it
-      did before it took its name, when distribution starts after Syn does.
+      did before it took its name, when distribution starts after Syn does. An `ordered_set` also keeps its keys in
+      term order, and the order of a reference, a pid or a port of the node next to one of another node depends on the
+      name of the node: a name or a group that holds both can't be relied on once the node takes its name.
     * The registry scope process also keeps, in a table of its own, the registrations of other nodes that it doesn't show.
   * The 2 newly created scope processes each join a subcluster (one for registry, one for process groups)
   with the other processes in the Erlang distributed cluster that handle the same Scope (which have the same name).

@@ -33,6 +33,15 @@ Nodes running this version and nodes running 3.5.0 sync with each other.
   names from the node without telling the other nodes, and could stop the node from noticing that the process died.
 * `member_count/3`, `group_count/2`, `group_names/2` and `registry_count/2` counted every node when the node given
   was `'_'`. `member/3` takes a pid only.
+* A scope process that was killed while it unregistered a name could leave the name tied to its process. If
+  another process registered the name later, it lost it when the first process died. The scope process that takes
+  over keeps the registration, as if the call to unregister had not been made.
+
+### Changed
+* Registering, updating and unregistering a name take the same time however many names the process has. With
+  20,000 names on one process a call took about 0.7 ms, and takes about 3 μs.
+  When a process that has many names dies, the callbacks for its names are called in the order of the names.
+  Removing the name of a process that dies takes about 0.4 μs more.
 
 ## 3.5.0 (2026-11-28)
 

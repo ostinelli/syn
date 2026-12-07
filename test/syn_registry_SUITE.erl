@@ -37,6 +37,9 @@
     one_node_via_register_unregister_with_metadata/1,
     one_node_strict_mode/1,
     one_node_names_are_not_patterns/1,
+    one_node_one_row_by_pid_for_each_name/1,
+    one_node_restart_puts_back_row_by_pid/1,
+    one_node_row_by_pid_goes_before_row_by_name/1,
     one_node_scope_options/1,
     one_node_scope_event_handler/1,
     one_node_scope_event_handler_from_config/1,
@@ -127,6 +130,9 @@ groups() ->
             one_node_via_register_unregister_with_metadata,
             one_node_strict_mode,
             one_node_names_are_not_patterns,
+            one_node_one_row_by_pid_for_each_name,
+            one_node_restart_puts_back_row_by_pid,
+            one_node_row_by_pid_goes_before_row_by_name,
             one_node_scope_options,
             one_node_scope_event_handler,
             one_node_scope_event_handler_from_config,
@@ -348,6 +354,193 @@ one_node_strict_mode(_Config) ->
     {Self, new_metadata} = syn:lookup(scope, "strict-true"),
     ok = syn:register(scope, "strict-true", Self),
     {Self, undefined} = syn:lookup(scope, "strict-true").
+
+one_node_one_row_by_pid_for_each_name(_Config) ->
+    %% The table by pid holds one row for each name of a process. Two names that compare equal without matching,
+    %% such as 1 and 1.0, are two names.
+    ok = syn:start(),
+    ok = syn:add_node_to_scopes([scope]),
+    TableByPid = syn_backbone:get_table_name(syn_registry_by_pid, scope),
+    Pid = syn_test_suite_helper:start_process(),
+    RowsByPid = fun() ->
+        lists:sort([
+            {syn_backbone:term_of_exact_key(NameKey), Meta} ||
+            {{P, NameKey}, Meta, _, _, _} <- ets:tab2list(TableByPid), P =:= Pid
+        ])
+    end,
+
+    %% registering a name again, with another meta, replaces its row
+    ok = syn:register(scope, <<"my proc">>, Pid, meta),
+    ok = syn:register(scope, <<"my proc">>, Pid, new_meta),
+    ok = syn:register(scope, 1, Pid, integer),
+    ok = syn:register(scope, 1.0, Pid, float),
+    ok = syn:register(scope, {1.0, #{k => '_'}}, Pid, escaped),
+    ok = syn:register(scope, #{a => 1}, Pid, map_integer),
+    ok = syn:register(scope, #{a => 1.0}, Pid, map_float),
+    ok = syn:register(scope, 0.0, Pid, zero),
+    ok = syn:register(scope, -0.0, Pid, minus_zero),
+    true = RowsByPid() =:= lists:sort([
+        {1, integer}, {1.0, float}, {{1.0, #{k => '_'}}, escaped}, {<<"my proc">>, new_meta},
+        {#{a => 1}, map_integer}, {#{a => 1.0}, map_float}, {0.0, zero}, {-0.0, minus_zero}
+    ]),
+    ok = syn:unregister(scope, #{a => 1.0}),
+    ok = syn:unregister(scope, -0.0),
+    {Pid, map_integer} = syn:lookup(scope, #{a => 1}),
+    {Pid, zero} = syn:lookup(scope, 0.0),
+    ok = syn:unregister(scope, #{a => 1}),
+    ok = syn:unregister(scope, 0.0),
+    {Pid, integer} = syn:lookup(scope, 1),
+    {Pid, float} = syn:lookup(scope, 1.0),
+
+    %% unregistering a name removes its row only
+    ok = syn:unregister(scope, 1.0),
+    true = RowsByPid() =:= lists:sort([{1, integer}, {{1.0, #{k => '_'}}, escaped}, {<<"my proc">>, new_meta}]),
+    {Pid, integer} = syn:lookup(scope, 1),
+    undefined = syn:lookup(scope, 1.0),
+    ok = syn:unregister(scope, {1.0, #{k => '_'}}),
+    ok = syn:unregister(scope, <<"my proc">>),
+    true = RowsByPid() =:= [{1, integer}],
+
+    %% every name of the process goes when it dies
+    ok = syn:register(scope, 1.0, Pid, float),
+    ok = syn:register(scope, '_', Pid, wildcard),
+    syn_test_suite_helper:kill_process(Pid),
+    syn_test_suite_helper:assert_wait(0, fun() -> syn:registry_count(scope) end),
+    [] = ets:tab2list(TableByPid).
+
+one_node_restart_puts_back_row_by_pid(_Config) ->
+    %% A scope process that dies while it registers or unregisters a name leaves the row by name without its row
+    %% by pid. The scope process that replaces it puts the row by pid back and monitors the process.
+    ok = syn:start(),
+    ok = syn:add_node_to_scopes([scope]),
+    TableByPid = syn_backbone:get_table_name(syn_registry_by_pid, scope),
+    Pid = syn_test_suite_helper:start_process(),
+    ok = syn:register(scope, <<"my proc">>, Pid, meta),
+
+    true = ets:delete(TableByPid, {Pid, <<"my proc">>}),
+    [] = ets:tab2list(TableByPid),
+    ScopePid = whereis(syn_registry_scope),
+    exit(ScopePid, kill),
+    syn_test_suite_helper:assert_wait(true, fun() ->
+        NewScopePid = whereis(syn_registry_scope),
+        is_pid(NewScopePid) andalso NewScopePid =/= ScopePid
+    end),
+
+    syn_test_suite_helper:assert_wait(
+        [{{Pid, <<"my proc">>}, meta}],
+        fun() -> [{Key, Meta} || {Key, Meta, _, _, _} <- ets:tab2list(TableByPid)] end
+    ),
+    {Pid, meta} = syn:lookup(scope, <<"my proc">>),
+
+    %% the process is monitored: its name goes when it dies
+    syn_test_suite_helper:kill_process(Pid),
+    syn_test_suite_helper:assert_wait(0, fun() -> syn:registry_count(scope) end),
+    [] = ets:tab2list(TableByPid).
+
+one_node_row_by_pid_goes_before_row_by_name(_Config) ->
+    %% The scope process writes the table by name first when it adds a name and the table by pid first when it
+    %% removes one: if it dies in between, the row by name is the one that is left.
+    ok = syn:start(),
+    ok = syn:add_node_to_scopes([scope]),
+    TableByName = syn_backbone:get_table_name(syn_registry_by_name, scope),
+    TableByPid = syn_backbone:get_table_name(syn_registry_by_pid, scope),
+    ScopePid = whereis(syn_registry_scope),
+    Pid = syn_test_suite_helper:start_process(),
+    PidOther = syn_test_suite_helper:start_process(),
+    %% the writes that TracedPid makes to the two tables while Fun runs
+    TablesWrittenBy = fun(TracedPid, Fun) ->
+        erlang:trace_pattern({ets, insert, 2}, true, [global]),
+        erlang:trace_pattern({ets, delete, 2}, true, [global]),
+        erlang:trace_pattern({ets, match_delete, 2}, true, [global]),
+        erlang:trace_pattern({ets, select_delete, 2}, true, [global]),
+        erlang:trace(TracedPid, true, [call]),
+        Fun(),
+        catch erlang:trace(TracedPid, false, [call]),
+        erlang:trace_pattern({ets, '_', '_'}, false, [global]),
+        Ref = erlang:trace_delivered(TracedPid),
+        receive {trace_delivered, TracedPid, Ref} -> ok end,
+        collect_table_writes([TableByName, TableByPid])
+    end,
+    TablesWritten = fun(Fun) ->
+        TablesWrittenBy(ScopePid, fun() -> Fun(), _ = sys:get_state(ScopePid) end)
+    end,
+
+    %% register, update
+    [{insert, TableByName}, {insert, TableByPid}] = TablesWritten(fun() ->
+        ok = syn:register(scope, "my proc", Pid, meta)
+    end),
+    [{insert, TableByName}, {insert, TableByPid}] = TablesWritten(fun() ->
+        ok = syn:register(scope, "my proc", Pid, new_meta)
+    end),
+    %% unregister
+    [{delete, TableByPid}, {delete, TableByName}] = TablesWritten(fun() ->
+        ok = syn:unregister(scope, "my proc")
+    end),
+    %% a name that holds a map
+    [{insert, TableByName}, {insert, TableByPid}] = TablesWritten(fun() ->
+        ok = syn:register(scope, #{k => 1}, Pid, meta)
+    end),
+    [{insert, TableByName}, {insert, TableByPid}] = TablesWritten(fun() ->
+        ok = syn:register(scope, #{k => 1}, Pid, new_meta)
+    end),
+    [{delete, TableByPid}, {delete, TableByName}] = TablesWritten(fun() ->
+        ok = syn:unregister(scope, #{k => 1})
+    end),
+    %% the process dies
+    ok = syn:register(scope, "my proc", PidOther, meta),
+    [{delete, TableByPid}, {delete, TableByName}] = TablesWritten(fun() ->
+        syn_test_suite_helper:kill_process(PidOther),
+        syn_test_suite_helper:assert_wait(0, fun() -> syn:registry_count(scope) end)
+    end),
+    %% the entries of a node that went down
+    PidRemote = list_to_pid("<0.9999.0>"),
+    RemoteNode = 'remote@nowhere',
+    true = ets:insert(TableByName, {"remote proc", PidRemote, meta, 1, undefined, RemoteNode}),
+    true = ets:insert(TableByPid, {{PidRemote, "remote proc"}, meta, 1, undefined, RemoteNode}),
+    State = sys:get_state(ScopePid),
+    PurgePid = spawn(fun() ->
+        receive purge -> syn_registry:purge_local_data_for_node(RemoteNode, State) end
+    end),
+    PurgeWrites = TablesWrittenBy(PurgePid, fun() ->
+        PurgeMRef = monitor(process, PurgePid),
+        PurgePid ! purge,
+        receive {'DOWN', PurgeMRef, process, PurgePid, _} -> ok end
+    end),
+    %% ets:match_delete/2 calls ets:select_delete/2
+    [{match_delete, TableByPid}, {match_delete, TableByName}] =
+        [Write || {Function, _} = Write <- PurgeWrites, Function =/= select_delete],
+    0 = syn:registry_count(scope),
+
+    %% a scope process that starts: it removes the entries of the other nodes, and replaces the rows of the
+    %% processes of its node without removing them
+    ok = syn:register(scope, "my proc", Pid, meta),
+    true = ets:insert(TableByName, {"remote proc", PidRemote, meta, 1, undefined, RemoteNode}),
+    true = ets:insert(TableByPid, {{PidRemote, "remote proc"}, meta, 1, undefined, RemoteNode}),
+    {dictionary, Dictionary} = process_info(ScopePid, dictionary),
+    SupPid = case proplists:get_value('$ancestors', Dictionary) of
+        [SupName | _] when is_atom(SupName) -> whereis(SupName);
+        [SupPid0 | _] -> SupPid0
+    end,
+    erlang:trace_pattern({ets, insert, 2}, true, [global]),
+    erlang:trace_pattern({ets, delete, 2}, true, [global]),
+    erlang:trace_pattern({ets, match_delete, 2}, true, [global]),
+    erlang:trace(SupPid, true, [call, set_on_spawn]),
+    exit(ScopePid, kill),
+    syn_test_suite_helper:assert_wait(true, fun() ->
+        NewScopePid = whereis(syn_registry_scope),
+        is_pid(NewScopePid) andalso NewScopePid =/= ScopePid
+    end),
+    NewScopePid = whereis(syn_registry_scope),
+    _ = sys:get_state(NewScopePid),
+    erlang:trace(SupPid, false, [call, set_on_spawn]),
+    erlang:trace(NewScopePid, false, [call, set_on_spawn]),
+    erlang:trace_pattern({ets, '_', '_'}, false, [global]),
+    NewRef = erlang:trace_delivered(NewScopePid),
+    receive {trace_delivered, NewScopePid, NewRef} -> ok end,
+    [{match_delete, TableByPid}, {match_delete, TableByName}, {insert, TableByName}, {insert, TableByPid}] =
+        collect_table_writes([TableByName, TableByPid]),
+    {Pid, meta} = syn:lookup(scope, "my proc"),
+    1 = syn:registry_count(scope).
 
 one_node_names_are_not_patterns(_Config) ->
     %% A name is any term, including the ones that a match pattern reads as a wildcard: '_', '$1' and maps.
@@ -3152,6 +3345,18 @@ check_trace_for_ack_sync_via_sender() ->
             check_trace_for_ack_sync_via_sender()
     after 2000 ->
         false
+    end.
+
+%% the writes that the traced process made to Tables, in order
+collect_table_writes(Tables) ->
+    receive
+        {trace, _, call, {ets, Function, [Table | _]}} ->
+            case lists:member(Table, Tables) of
+                true -> [{Function, Table} | collect_table_writes(Tables)];
+                false -> collect_table_writes(Tables)
+            end
+    after 0 ->
+        []
     end.
 
 flush_trace_messages() ->

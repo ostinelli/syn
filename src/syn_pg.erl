@@ -602,105 +602,18 @@ do_join_on_node(GroupName, Pid, PreviousMeta, Meta, MRef, Reason, RequesterNode,
 %% ----------------------------------------------------------------------------------------------------------
 %% Group names in the keys of the tables
 %% ----------------------------------------------------------------------------------------------------------
-%% The keys of the two tables are {GroupName, Pid} and {Pid, GroupName}. The tables are ordered_set, and they are
-%% read with match specs that have the group name in their head. Both read some names as something else:
-%%
-%%   * An ordered_set compares keys with ==, to which a float and the integer of the same value are one key:
-%%     {1, Pid} and {1.0, Pid} can't both be in the table.
-%%   * A match spec head reads '_' as anything, an atom such as '$1' as a variable, and a map as any map that has
-%%     these keys: the head {'_', Pid} matches every group, and #{a => 1} matches the group #{a => 1, b => 2}.
-%%
-%% Two names are one group only when they match (=:=). A name that holds none of the above is its own key, which is
-%% the case of almost every name: an atom, an integer, a binary, a string, a pid, and the tuples and lists of these.
-%% syn_backbone:is_exact_term/1 tells these names from the others.
-%%
-%% Any other name goes in the key as {0.5, EscapedGroupName}. In the escaped name the parts that get misread are
-%% replaced, each with a tuple that starts with 0.5, and the rest of the name is as it was:
-%%
-%%   a float                         1.0         {0.5, f, <<1.0/float>>}
-%%   '_', or an atom starting with $ '$1'        {0.5, a, <<"$1">>}
-%%   a map                           #{a => 1}   {0.5, m, [{a, 1}]}       the escaped pairs, sorted
-%%   a fun                           Fun         {0.5, u, Fun, EscapedEnvironment}
-%%
-%% For example:
-%%
-%%   group name       key
-%%   {room, 42}       {room, 42}
-%%   1                1
-%%   1.0              {0.5, {0.5, f, <<1.0/float>>}}
-%%   '_'              {0.5, {0.5, a, <<"_">>}}
-%%   {'$1', b}        {0.5, {{0.5, a, <<"$1">>}, b}}
-%%   #{id => 7}       {0.5, {0.5, m, [{id, 7}]}}
-%%   {room, 2.5}      {0.5, {room, {0.5, f, <<2.5/float>>}}}
-%%   {0.5, x}         {0.5, {{0.5, f, <<0.5/float>>}, x}}
-%%
-%% Why 0.5. What marks an escaped part has to be something that a name that is its own key can't hold, and that
-%% the tables and the match specs compare exactly. Such a name holds no float, and no integer equals 0.5.
-%%
-%% Why every float is escaped, the ones that equal no integer too. With every float of the name replaced, a tuple
-%% that starts with 0.5 can only be an escaped part, and a name that holds a 0.5 of its own is told apart from it
-%% (see the last example).
-%%
-%% Why a fun is kept with its environment. The fun itself is in the escaped part, since nothing else can stand for
-%% it. But == takes two funs that differ by a 1 and a 1.0 they hold for the same key: their escaped environments,
-%% next to them, differ.
-%%
-%% The pairs of a map are sorted in term order, for two maps that match to get the same key. That order depends
-%% on the name of the node for the references of the node next to the ones of another node: a map that has both
-%% among its keys gets another key once the node takes another name, when distribution starts after the join.
+%% The keys of the two tables are {GroupKey, Pid} and {Pid, GroupKey}. The tables are ordered_set, and they are
+%% read with match specs that have the group key in their head. Both read some group names as something else, so
+%% the key of a group is its exact key: the name itself for almost every name, and {0.5, EscapedGroupName} for the
+%% others. See "Exact keys" in syn_backbone.
 %%
 %% The name is escaped when a key is made (group_key/1) and unescaped when a name is read from a key
 %% (group_name/1), so the rest of the module, the other nodes and the callbacks only see group names.
 -spec group_key(GroupName :: term()) -> GroupKey :: syn_pg_group_key().
-group_key(GroupName) ->
-    case syn_backbone:is_exact_term(GroupName) of
-        true -> GroupName;
-        false -> {0.5, escape_group_name(GroupName)}
-    end.
+group_key(GroupName) -> syn_backbone:exact_key(GroupName).
 
 -spec group_name(GroupKey :: syn_pg_group_key()) -> GroupName :: term().
-group_name({Float, EscapedGroupName}) when is_float(Float) -> unescape_group_name(EscapedGroupName);
-group_name(GroupName) -> GroupName.
-
-%% Replaces the parts of a group name that the tables or the match specs misread, see above. A tuple and a list
-%% are rebuilt with their elements escaped, and anything else is returned as it is.
--spec escape_group_name(term()) -> term().
-escape_group_name(Term) when is_float(Term) ->
-    {0.5, f, <<Term/float>>};
-escape_group_name(Term) when is_atom(Term) ->
-    case syn_backbone:is_exact_term(Term) of
-        true -> Term;
-        false -> {0.5, a, atom_to_binary(Term)}
-    end;
-escape_group_name(Term) when is_tuple(Term) ->
-    list_to_tuple([escape_group_name(Element) || Element <- tuple_to_list(Term)]);
-escape_group_name([Head | Tail]) ->
-    [escape_group_name(Head) | escape_group_name(Tail)];
-escape_group_name(Term) when is_map(Term) ->
-    {0.5, m, lists:sort([{escape_group_name(Key), escape_group_name(Value)} || Key := Value <- Term])};
-escape_group_name(Term) when is_function(Term) ->
-    {env, Env} = erlang:fun_info(Term, env),
-    {0.5, u, Term, escape_group_name(Env)};
-escape_group_name(Term) ->
-    Term.
-
-%% The group name that escape_group_name/1 was given. A tuple that starts with 0.5 is an escaped part, any other
-%% tuple and a list are rebuilt with their elements unescaped.
--spec unescape_group_name(term()) -> term().
-unescape_group_name({0.5, f, <<Float/float>>}) ->
-    Float;
-unescape_group_name({0.5, a, AtomBin}) ->
-    binary_to_atom(AtomBin);
-unescape_group_name({0.5, m, Pairs}) ->
-    maps:from_list([{unescape_group_name(Key), unescape_group_name(Value)} || {Key, Value} <- Pairs]);
-unescape_group_name({0.5, u, Fun, _EscapedEnv}) ->
-    Fun;
-unescape_group_name(Term) when is_tuple(Term) ->
-    list_to_tuple([unescape_group_name(Element) || Element <- tuple_to_list(Term)]);
-unescape_group_name([Head | Tail]) ->
-    [unescape_group_name(Head) | unescape_group_name(Tail)];
-unescape_group_name(Term) ->
-    Term.
+group_name(GroupKey) -> syn_backbone:term_of_exact_key(GroupKey).
 
 %% the list itself when no key in it holds an escaped group name, which is the usual case
 -spec group_names_of_keys([GroupKey :: syn_pg_group_key()]) -> [GroupName :: term()].
