@@ -28,7 +28,7 @@
 -behaviour(syn_gen_scope).
 
 %% API
--export([start_link/1]).
+-export([start_link/2]).
 -export([subcluster_nodes/1]).
 -export([lookup/2]).
 -export([register/4]).
@@ -70,10 +70,10 @@
 %% ===================================================================
 %% API
 %% ===================================================================
--spec start_link(Scope :: atom()) ->
+-spec start_link(Scope :: atom(), Options :: syn_scope_options()) ->
     {ok, Pid :: pid()} | {error, {already_started, Pid :: pid()}} | {error, Reason :: term()}.
-start_link(Scope) when is_atom(Scope) ->
-    syn_gen_scope:start_link(?MODULE, ?MODULE_LOG_NAME, Scope).
+start_link(Scope, Options) when is_atom(Scope) ->
+    syn_gen_scope:start_link(?MODULE, ?MODULE_LOG_NAME, Scope, Options).
 
 -spec subcluster_nodes(Scope :: atom()) -> [node()].
 subcluster_nodes(Scope) ->
@@ -211,14 +211,10 @@ count(Scope, Node) ->
 %% Init
 %% ----------------------------------------------------------------------------------------------------------
 -spec init(#state{}) -> {ok, HandlerState :: term()}.
-init(#state{
-    scope = Scope,
-    table_by_name = TableByName,
-    table_by_pid = TableByPid
-}) ->
+init(State) ->
     %% purge remote & rebuild
-    purge_registry_for_remote_nodes(Scope, TableByName, TableByPid),
-    rebuild_monitors(Scope, TableByName, TableByPid),
+    purge_registry_for_remote_nodes(State),
+    rebuild_monitors(State),
     %% init, with a table for the registrations of other nodes that this node doesn't show (see store/4)
     HandlerState = #{aside => ets:new(syn_registry_aside, [bag])},
     {ok, HandlerState}.
@@ -391,6 +387,7 @@ save_remote_data(RemoteNode, RegistryTuplesOfRemoteNode, #state{scope = Scope} =
 -spec purge_local_data_for_node(Node :: node(), #state{}) -> any().
 purge_local_data_for_node(Node, #state{
     scope = Scope,
+    event_handler = EventHandler,
     table_by_name = TableByName,
     table_by_pid = TableByPid
 } = State) ->
@@ -404,7 +401,7 @@ purge_local_data_for_node(Node, #state{
             true = ets:match_delete(TableByName, {'_', '_', '_', '_', '_', Node}),
             true = ets:match_delete(TableByPid, {'_', '_', '_', '_', '_', Node}),
             lists:foreach(fun({Name, Pid, Meta, _Time}) ->
-                syn_event_handler:call_event_handler(on_process_unregistered, [Scope, Name, Pid, Meta, Reason])
+                syn_event_handler:call_event_handler(EventHandler, on_process_unregistered, [Scope, Name, Pid, Meta, Reason])
             end, RegistryTuples);
 
         _ ->
@@ -416,20 +413,23 @@ purge_local_data_for_node(Node, #state{
 %% ===================================================================
 %% Internal
 %% ===================================================================
--spec rebuild_monitors(Scope :: atom(), TableByName :: atom(), TableByPid :: atom()) -> ok.
-rebuild_monitors(Scope, TableByName, TableByPid) ->
+-spec rebuild_monitors(#state{}) -> ok.
+rebuild_monitors(#state{table_by_name = TableByName} = State) ->
     RegistryTuples = get_registry_tuples_for_node(node(), TableByName),
-    do_rebuild_monitors(RegistryTuples, #{}, Scope, TableByName, TableByPid).
+    do_rebuild_monitors(RegistryTuples, #{}, State).
 
 -spec do_rebuild_monitors(
     [syn_registry_tuple()],
     #{pid() => reference()},
-    Scope :: atom(),
-    TableByName :: atom(),
-    TableByPid :: atom()
+    #state{}
 ) -> ok.
-do_rebuild_monitors([], _, _, _, _) -> ok;
-do_rebuild_monitors([{Name, Pid, Meta, Time} | T], NewMRefs, Scope, TableByName, TableByPid) ->
+do_rebuild_monitors([], _, _) -> ok;
+do_rebuild_monitors([{Name, Pid, Meta, Time} | T], NewMRefs, #state{
+    scope = Scope,
+    event_handler = EventHandler,
+    table_by_name = TableByName,
+    table_by_pid = TableByPid
+} = State) ->
     remove_from_local_table(Name, Pid, TableByName, TableByPid),
     case is_process_alive(Pid) of
         true ->
@@ -437,19 +437,19 @@ do_rebuild_monitors([{Name, Pid, Meta, Time} | T], NewMRefs, Scope, TableByName,
                 error ->
                     MRef = erlang:monitor(process, Pid),
                     add_to_local_table(Name, Pid, Meta, Time, MRef, TableByName, TableByPid),
-                    do_rebuild_monitors(T, maps:put(Pid, MRef, NewMRefs), Scope, TableByName, TableByPid);
+                    do_rebuild_monitors(T, maps:put(Pid, MRef, NewMRefs), State);
 
                 {ok, MRef} ->
                     add_to_local_table(Name, Pid, Meta, Time, MRef, TableByName, TableByPid),
-                    do_rebuild_monitors(T, NewMRefs, Scope, TableByName, TableByPid)
+                    do_rebuild_monitors(T, NewMRefs, State)
             end;
 
         _ ->
             %% process died meanwhile, callback locally
             %% the remote callbacks will have been called when the scope process crash triggered them
-            syn_event_handler:call_event_handler(on_process_unregistered, [Scope, Name, Pid, Meta, undefined]),
+            syn_event_handler:call_event_handler(EventHandler, on_process_unregistered, [Scope, Name, Pid, Meta, undefined]),
             %% loop
-            do_rebuild_monitors(T, NewMRefs, Scope, TableByName, TableByPid)
+            do_rebuild_monitors(T, NewMRefs, State)
     end.
 
 -spec register_or_update_on_node(
@@ -687,6 +687,7 @@ store(Name, {Own, Others}, Reason, {Before, BeforeAside}, State) ->
 ) -> any().
 show(Name, Before, Shown, Reason, #state{
     scope = Scope,
+    event_handler = EventHandler,
     table_by_name = TableByName,
     table_by_pid = TableByPid
 }) ->
@@ -696,11 +697,11 @@ show(Name, Before, Shown, Reason, #state{
 
         {undefined, {Pid, Meta, Time, MRef}} ->
             add_to_local_table(Name, Pid, Meta, Time, MRef, TableByName, TableByPid),
-            syn_event_handler:call_event_handler(on_process_registered, [Scope, Name, Pid, Meta, Reason]);
+            syn_event_handler:call_event_handler(EventHandler, on_process_registered, [Scope, Name, Pid, Meta, Reason]);
 
         {{_, TablePid, TableMeta, _, _, _}, undefined} ->
             remove_from_local_table(Name, TablePid, TableByName, TableByPid),
-            syn_event_handler:call_event_handler(on_process_unregistered, [Scope, Name, TablePid, TableMeta, Reason]);
+            syn_event_handler:call_event_handler(EventHandler, on_process_unregistered, [Scope, Name, TablePid, TableMeta, Reason]);
 
         {{_, Pid, Meta, Time, MRef, _}, {Pid, Meta, Time, MRef}} ->
             ok;
@@ -709,8 +710,8 @@ show(Name, Before, Shown, Reason, #state{
             add_to_local_table(Name, Pid, Meta, Time, MRef, TableByName, TableByPid),
             case TableMeta =/= Meta of
                 true ->
-                    syn_event_handler:call_event_handler(on_registry_process_updated, [Scope, Name, Pid, Meta, Reason]),
-                    syn_event_handler:call_event_handler(on_registry_process_updated, [Scope, Name, Pid, TableMeta, Meta, Reason]);
+                    syn_event_handler:call_event_handler(EventHandler, on_registry_process_updated, [Scope, Name, Pid, Meta, Reason]),
+                    syn_event_handler:call_event_handler(EventHandler, on_registry_process_updated, [Scope, Name, Pid, TableMeta, Meta, Reason]);
 
                 false ->
                     ok
@@ -719,8 +720,8 @@ show(Name, Before, Shown, Reason, #state{
         {{_, TablePid, TableMeta, _, _, _}, {Pid, Meta, Time, MRef}} ->
             remove_from_local_table(Name, TablePid, TableByName, TableByPid),
             add_to_local_table(Name, Pid, Meta, Time, MRef, TableByName, TableByPid),
-            syn_event_handler:call_event_handler(on_process_unregistered, [Scope, Name, TablePid, TableMeta, Reason]),
-            syn_event_handler:call_event_handler(on_process_registered, [Scope, Name, Pid, Meta, Reason])
+            syn_event_handler:call_event_handler(EventHandler, on_process_unregistered, [Scope, Name, TablePid, TableMeta, Reason]),
+            syn_event_handler:call_event_handler(EventHandler, on_process_registered, [Scope, Name, Pid, Meta, Reason])
     end.
 
 %% the most recent of the other nodes' registrations, the node name breaking ties, or undefined
@@ -745,7 +746,7 @@ newest(Others) ->
 %% This node keeps its own only if it wins every time, and otherwise drops it and tells everyone; the node that keeps
 %% its own does nothing, since the others drop theirs
 -spec resolve(Name :: term(), Nodes :: [node()] | all, #state{}) -> any().
-resolve(Name, Nodes, #state{scope = Scope, table_by_pid = TableByPid} = State) ->
+resolve(Name, Nodes, #state{scope = Scope, event_handler = EventHandler, table_by_pid = TableByPid} = State) ->
     case claims(read(Name, State)) of
         {{TablePid, TableMeta, TableTime, _}, Others} when map_size(Others) > 0 ->
             Contenders = case Nodes of
@@ -759,7 +760,7 @@ resolve(Name, Nodes, #state{scope = Scope, table_by_pid = TableByPid} = State) -
                     true -> {Claim, {TablePid, TableMeta, TableTime}};
                     false -> {{TablePid, TableMeta, TableTime}, Claim}
                 end,
-                {PidToKeep, KillOtherPid} = syn_event_handler:do_resolve_registry_conflict(Scope, Name, First, Second),
+                {PidToKeep, KillOtherPid} = syn_event_handler:do_resolve_registry_conflict(EventHandler, Scope, Name, First, Second),
                 Keep = case PidToKeep of
                     TablePid -> local;
                     Pid -> remote;
@@ -893,8 +894,8 @@ remove_from_table_by_pid(Name, Pid, TableByPid) ->
             true
     end.
 
--spec purge_registry_for_remote_nodes(Scope :: atom(), TableByName :: atom(), TableByPid :: atom()) -> any().
-purge_registry_for_remote_nodes(Scope, TableByName, TableByPid) ->
+-spec purge_registry_for_remote_nodes(#state{}) -> any().
+purge_registry_for_remote_nodes(#state{table_by_name = TableByName} = State) ->
     LocalNode = node(),
     RemoteNodesWithDoubles = ets:select(TableByName, [{
         {'_', '_', '_', '_', '_', '$6'},
@@ -903,15 +904,20 @@ purge_registry_for_remote_nodes(Scope, TableByName, TableByPid) ->
     }]),
     RemoteNodes = ordsets:from_list(RemoteNodesWithDoubles),
     ordsets:fold(fun(RemoteNode, _) ->
-        purge_registry_for_remote_node(Scope, RemoteNode, TableByName, TableByPid)
+        purge_registry_for_remote_node(RemoteNode, State)
     end, undefined, RemoteNodes).
 
--spec purge_registry_for_remote_node(Scope :: atom(), Node :: atom(), TableByName :: atom(), TableByPid :: atom()) -> true.
-purge_registry_for_remote_node(Scope, Node, TableByName, TableByPid) when Node =/= node() ->
+-spec purge_registry_for_remote_node(Node :: atom(), #state{}) -> true.
+purge_registry_for_remote_node(Node, #state{
+    scope = Scope,
+    event_handler = EventHandler,
+    table_by_name = TableByName,
+    table_by_pid = TableByPid
+}) when Node =/= node() ->
     %% loop elements for callback
     RegistryTuples = get_registry_tuples_for_node(Node, TableByName),
     lists:foreach(fun({Name, Pid, Meta, _Time}) ->
-        syn_event_handler:call_event_handler(on_process_unregistered,
+        syn_event_handler:call_event_handler(EventHandler, on_process_unregistered,
             [Scope, Name, Pid, Meta, {syn_remote_scope_node_down, Scope, Node}]
         )
     end, RegistryTuples),
