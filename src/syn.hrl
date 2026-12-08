@@ -33,8 +33,7 @@
     Node :: node()
 }.
 -type syn_registry_entry_by_pid() :: {
-    Pid :: pid(),
-    Name :: term(),
+    {Pid :: pid(), NameKey :: syn_exact_key()},
     Meta :: term(),
     Time :: integer(),
     MRef :: undefined | reference(),
@@ -46,7 +45,8 @@
     Meta :: term(),
     Time :: integer()
 }.
--type syn_pg_group_key() :: (GroupName :: term()) | {float(), EscapedGroupName :: term()}.
+-type syn_exact_key() :: (Name :: term()) | {float(), EscapedName :: term()}.
+-type syn_pg_group_key() :: syn_exact_key().
 -type syn_pg_entry() :: {
     {
         GroupKey :: syn_pg_group_key(),

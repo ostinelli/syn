@@ -347,8 +347,8 @@ handle_info({'DOWN', _MRef, process, Pid, Reason}, #state{
                            event => unknown_down, pid => Pid, reason => Reason});
 
         Entries ->
-            lists:foreach(fun({_, Name, Meta, _, _, _}) ->
-                withdraw(Name, Pid, Meta, Reason, [], State)
+            lists:foreach(fun({{_, NameKey}, Meta, _, _, _}) ->
+                withdraw(syn_backbone:term_of_exact_key(NameKey), Pid, Meta, Reason, [], State)
             end, Entries)
     end,
     %% return
@@ -398,8 +398,9 @@ purge_local_data_for_node(Node, #state{
             %% held, so its entries go in one pass over each table instead of one name at a time. As in show/5, an
             %% entry is out of the tables when its callback runs
             RegistryTuples = get_registry_tuples_for_node(Node, TableByName),
+            %% the table by pid first, see remove_from_local_table/4
+            true = ets:match_delete(TableByPid, {'_', '_', '_', '_', Node}),
             true = ets:match_delete(TableByName, {'_', '_', '_', '_', '_', Node}),
-            true = ets:match_delete(TableByPid, {'_', '_', '_', '_', '_', Node}),
             lists:foreach(fun({Name, Pid, Meta, _Time}) ->
                 syn_event_handler:call_event_handler(EventHandler, on_process_unregistered, [Scope, Name, Pid, Meta, Reason])
             end, RegistryTuples);
@@ -430,9 +431,10 @@ do_rebuild_monitors([{Name, Pid, Meta, Time} | T], NewMRefs, #state{
     table_by_name = TableByName,
     table_by_pid = TableByPid
 } = State) ->
-    remove_from_local_table(Name, Pid, TableByName, TableByPid),
     case is_process_alive(Pid) of
         true ->
+            %% the rows are replaced, and never removed first: the registration of a live process is in the table by
+            %% name at any time, for the scope process that would replace this one to find it
             case maps:find(Pid, NewMRefs) of
                 error ->
                     MRef = erlang:monitor(process, Pid),
@@ -445,6 +447,7 @@ do_rebuild_monitors([{Name, Pid, Meta, Time} | T], NewMRefs, #state{
             end;
 
         _ ->
+            remove_from_local_table(Name, Pid, TableByName, TableByPid),
             %% process died meanwhile, callback locally
             %% the remote callbacks will have been called when the scope process crash triggered them
             syn_event_handler:call_event_handler(EventHandler, on_process_unregistered, [Scope, Name, Pid, Meta, undefined]),
@@ -814,16 +817,21 @@ find_registry_entry_by_name(Name, TableByName) ->
 
 -spec find_registry_entries_by_pid(Pid :: pid(), TableByPid :: atom()) -> RegistryEntriesByPid :: [syn_registry_entry_by_pid()].
 find_registry_entries_by_pid(Pid, TableByPid) when is_pid(Pid) ->
-    ets:lookup(TableByPid, Pid).
+    %% the rows of a pid are next to each other in the table, which makes this a read of these rows only
+    ets:select(TableByPid, [{
+        {{Pid, '_'}, '_', '_', '_', '_'},
+        [],
+        ['$_']
+    }]).
 
 -spec find_monitor_for_pid(Pid :: pid(), TableByPid :: atom()) -> reference() | undefined.
 find_monitor_for_pid(Pid, TableByPid) when is_pid(Pid) ->
     %% we use select instead of lookup to limit the results and thus cover the case
     %% when a process is registered with a considerable amount of names
     case ets:select(TableByPid, [{
-        {Pid, '_', '_', '_', '$5', '_'},
+        {{Pid, '_'}, '_', '_', '$4', '_'},
         [],
-        ['$5']
+        ['$4']
     }], 1) of
         {[MRef], _} -> MRef;
         '$end_of_table' -> undefined
@@ -835,9 +843,9 @@ maybe_demonitor(Pid, TableByPid) ->
     %% we use select instead of lookup to limit the results and thus cover the case
     %% when a process is registered with a considerable amount of names
     case ets:select(TableByPid, [{
-        {Pid, '_', '_', '_', '$5', '_'},
+        {{Pid, '_'}, '_', '_', '$4', '_'},
         [],
-        ['$5']
+        ['$4']
     }], 2) of
         {[MRef], _} when is_reference(MRef) ->
             %% no other aliases, demonitor
@@ -858,12 +866,14 @@ maybe_demonitor(Pid, TableByPid) ->
     TableByPid :: atom()
 ) -> true.
 add_to_local_table(Name, Pid, Meta, Time, MRef, TableByName, TableByPid) ->
-    %% insert
     true = ets:insert(TableByName, {Name, Pid, Meta, Time, MRef, node(Pid)}),
-    %% since we use a table of type bag, we need to manually ensure that the key Pid, Name is unique
-    remove_from_table_by_pid(Name, Pid, TableByPid),
-    true = ets:insert(TableByPid, {Pid, Name, Meta, Time, MRef, node(Pid)}).
+    %% the key of the table by pid holds the name, so the row that the pid has for the name is replaced
+    true = ets:insert(TableByPid, {{Pid, syn_backbone:exact_key(Name)}, Meta, Time, MRef, node(Pid)}).
 
+%% The row by pid is added after its row by name and removed before it, so that a scope process that dies in
+%% between leaves a row by name without its row by pid, which rebuild_monitors/1 puts back for a process of this
+%% node and init/1 purges for a process of another node, and never a row by pid alone, which nothing would remove
+%% before its process dies.
 -spec remove_from_local_table(
     Name :: term(),
     Pid :: pid(),
@@ -871,27 +881,11 @@ add_to_local_table(Name, Pid, Meta, Time, MRef, TableByName, TableByPid) ->
     TableByPid :: atom()
 ) -> true.
 remove_from_local_table(Name, Pid, TableByName, TableByPid) ->
+    true = ets:delete(TableByPid, {Pid, syn_backbone:exact_key(Name)}),
     %% the name is looked up, a pattern would read '_', '$1' and maps inside it as wildcards
     case ets:lookup(TableByName, Name) of
         [{_, Pid, _, _, _, _}] -> true = ets:delete(TableByName, Name);
         _ -> true
-    end,
-    remove_from_table_by_pid(Name, Pid, TableByPid).
-
-%% a name that a pattern would read '_', '$1' or a map inside of as wildcards is compared in a guard
--spec remove_from_table_by_pid(Name :: term(), Pid :: pid(), TableByPid :: atom()) -> true.
-remove_from_table_by_pid(Name, Pid, TableByPid) ->
-    case syn_backbone:is_exact_term(Name) of
-        true ->
-            true = ets:match_delete(TableByPid, {Pid, Name, '_', '_', '_', '_'});
-
-        false ->
-            _ = ets:select_delete(TableByPid, [{
-                {Pid, '$1', '_', '_', '_', '_'},
-                [{'=:=', '$1', {const, Name}}],
-                [true]
-            }]),
-            true
     end.
 
 -spec purge_registry_for_remote_nodes(#state{}) -> any().
@@ -921,6 +915,6 @@ purge_registry_for_remote_node(Node, #state{
             [Scope, Name, Pid, Meta, {syn_remote_scope_node_down, Scope, Node}]
         )
     end, RegistryTuples),
-    %% remove all from pid table
-    true = ets:match_delete(TableByName, {'_', '_', '_', '_', '_', Node}),
-    true = ets:match_delete(TableByPid, {'_', '_', '_', '_', '_', Node}).
+    %% the table by pid first, see remove_from_local_table/4
+    true = ets:match_delete(TableByPid, {'_', '_', '_', '_', Node}),
+    true = ets:match_delete(TableByName, {'_', '_', '_', '_', '_', Node}).
