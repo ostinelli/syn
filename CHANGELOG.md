@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.6.0 (2026-12-08)
 
 ### Upgrading
 The `syn` application has to be restarted to run this version: its code can't be loaded into a running 3.5.0 node.
