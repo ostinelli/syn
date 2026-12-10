@@ -191,23 +191,25 @@ Shell got "hello lombardy!"
 ok
 ```
 
-## ⚠️ Upgrading to 3.5 from an earlier version
-Syn 3.5 nodes don't sync with nodes running Syn 3.4 or earlier. The two versions ignore each other's messages.
+## ⚠️ Upgrading from 3.4 or earlier
+Nodes running Syn 3.5 or later don't sync with nodes running Syn 3.4 or earlier. The two sides ignore each other's
+messages.
 
-A cluster that runs both versions behaves as two separate clusters, one per version. Each has its own registry and
+A cluster that runs both versions behaves as two separate clusters, one per side. Each has its own registry and
 its own process groups. While both versions run:
 
 * The same name can be registered once on each side, so two processes can hold it at the same time. Syn doesn't
-  resolve this conflict. It ends when the nodes of one version stop.
+  resolve this conflict. It ends when the nodes of one side stop.
 * A process group only has the members of its own side, and a message published to it only reaches those.
-* A call for a process on a node of the other version fails. On a 3.5 node it raises
-  `{invalid_remote_scope, Scope, Node}`. On an older node the calling process exits with `{case_clause, undefined}`.
-* Each node logs a warning for every message it gets from the other version. On a 3.5 node the warning has the event
-  `incompatible_version`, with the version and the node the message comes from.
+* A call for a process on a node of the other side fails. On a 3.5 or later node it raises
+  `{invalid_remote_scope, Scope, Node}`. On a 3.4 or earlier node the calling process exits with
+  `{case_clause, undefined}`.
+* Each node logs a warning for every message it gets from the other side. On a 3.5 or later node the warning has the
+  event `incompatible_version`, with the version and the node the message comes from.
 * [`syn:subcluster_nodes/2`](https://hexdocs.pm/syn/syn.html#subcluster_nodes/2) only lists the nodes of the same
-  version.
+  side.
 
-The [changelog](CHANGELOG.md) lists what else differs from 3.4.
+The [changelog](CHANGELOG.md) lists what else changed since 3.4.
 
 ## Contributing
 So you want to contribute? That's great! Please follow the guidelines below. It will make it easier to get merged in.

@@ -67,7 +67,7 @@ Nodes running this version and nodes running 3.5.0 sync with each other.
 ### Upgrading
 Syn 3.5 nodes don't sync with nodes running Syn 3.4 or earlier. A cluster that runs both versions behaves as two
 separate clusters, and the same name can be registered once on each side. See
-[Upgrading to 3.5 from an earlier version](README.md#upgrading-to-35-from-an-earlier-version) in the README.
+[Upgrading from 3.4 or earlier](README.md#upgrading-from-34-or-earlier) in the README.
 
 A 3.5 node logs a warning with the event `incompatible_version` for every message it gets from a node running another
 version.
