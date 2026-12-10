@@ -66,6 +66,8 @@
 -export([unregister/2]).
 -export([registry_count/1, registry_count/2]).
 -export([local_registry_count/1]).
+-export([registered_names/2]).
+-export([registry_select/2, registry_select_count/2]).
 %% gen_server via interface
 -export([register_name/2, unregister_name/1, whereis_name/1, send/2]).
 %% groups
@@ -79,6 +81,8 @@
 -export([local_group_count/1]).
 -export([group_names/1, group_names/2]).
 -export([local_group_names/1]).
+-export([joined_groups/2]).
+-export([group_entries/1]).
 -export([publish/3]).
 -export([local_publish/3]).
 -export([multi_call/3, multi_call/4, multi_call_reply/2]).
@@ -405,6 +409,76 @@ registry_count(Scope, Node) ->
 local_registry_count(Scope) ->
     registry_count(Scope, node()).
 
+%% @doc Returns the names a process is registered with in the specified Scope, together with the metadata of each.
+%%
+%% The names are returned in no particular order. For a process on the local node that has died, the result
+%% is an empty list.
+%%
+%% <h2>Examples</h2>
+%% <h3>Elixir</h3>
+%% ```
+%% iex> :syn.register(:devices, "SN-123-456789", self(), :meta)
+%% :ok
+%% iex> :syn.registered_names(:devices, self())
+%% [{"SN-123-456789", :meta}]
+%% '''
+%% <h3>Erlang</h3>
+%% ```
+%% 1> syn:register(devices, "SN-123-456789", self(), meta).
+%% ok
+%% 2> syn:registered_names(devices, self()).
+%% [{"SN-123-456789", meta}]
+%% '''
+-spec registered_names(Scope :: atom(), Pid :: pid()) -> [{Name :: term(), Meta :: term()}].
+registered_names(Scope, Pid) ->
+    syn_registry:names(Scope, Pid).
+
+%% @doc Runs a match specification on the registry entries of the specified Scope.
+%%
+%% `MatchSpec' is an <a href="https://www.erlang.org/doc/apps/erts/match_spec.html">ETS match specification</a>.
+%% The head of each clause must be a `{Name, Pid, Meta}' tuple. Guards and bodies work as usual and can use the
+%% variables bound in the head.
+%%
+%% Keep in mind that a match specification head treats `` '_' '' as a wildcard, atoms like `` '$1' '' as variables,
+%% and a map as "any map that contains these keys". If the name you are looking for contains one of these, bind the
+%% name to a variable and compare it in a guard instead, for example ``{'=:=', '$1', {const, '_'}}''.
+%%
+%% Avoid the special variable `` '$_' ''. It returns Syn's internal row, which starts with the name, the pid and the
+%% metadata but contains other fields that are not part of the API.
+%%
+%% Unlike {@link lookup/2}, this can return the entry of a local process that has just died, until Syn has processed
+%% its exit.
+%%
+%% Raises `error({invalid_match_spec, MatchSpec})' if `MatchSpec' is not a list of clauses with a `{Name, Pid, Meta}'
+%% head. Invalid guards or bodies raise `badarg', as they do in ETS.
+%%
+%% <h2>Examples</h2>
+%% <h3>Elixir</h3>
+%% ```
+%% iex> :syn.register(:devices, "SN-123-456789", self(), %{area: 1})
+%% :ok
+%% iex> :syn.registry_select(:devices, [{{:"$1", :_, %{area: 1}}, [], [:"$1"]}])
+%% ["SN-123-456789"]
+%% '''
+%% <h3>Erlang</h3>
+%% ```
+%% 1> syn:register(devices, "SN-123-456789", self(), #{area => 1}).
+%% ok
+%% 2> syn:registry_select(devices, [{{'$1', '_', #{area => 1}}, [], ['$1']}]).
+%% ["SN-123-456789"]
+%% '''
+-spec registry_select(Scope :: atom(), MatchSpec :: ets:match_spec()) -> [term()].
+registry_select(Scope, MatchSpec) ->
+    syn_registry:select(Scope, MatchSpec).
+
+%% @doc Counts the registry entries of the specified Scope that match a match specification.
+%%
+%% An entry is counted when the body of the matching clause returns `true'. See {@link registry_select/2} for how
+%% to write `MatchSpec'.
+-spec registry_select_count(Scope :: atom(), MatchSpec :: ets:match_spec()) -> non_neg_integer().
+registry_select_count(Scope, MatchSpec) ->
+    syn_registry:select_count(Scope, MatchSpec).
+
 %% ----- \/ gen_server via module interface --------------------------
 %% @private
 -spec register_name(Name :: term(), Pid :: pid()) -> yes | no.
@@ -691,6 +765,53 @@ group_names(Scope, Node) ->
 -spec local_group_names(Scope :: atom()) -> [GroupName :: term()].
 local_group_names(Scope) ->
     group_names(Scope, node()).
+
+%% @doc Returns the groups a process is a member of in the specified Scope, together with its metadata in each.
+%%
+%% The groups are returned in no particular order.
+%%
+%% <h2>Examples</h2>
+%% <h3>Elixir</h3>
+%% ```
+%% iex> :syn.join(:users, "area-1", self(), :meta)
+%% :ok
+%% iex> :syn.joined_groups(:users, self())
+%% [{"area-1", :meta}]
+%% '''
+%% <h3>Erlang</h3>
+%% ```
+%% 1> syn:join(users, "area-1", self(), meta).
+%% ok
+%% 2> syn:joined_groups(users, self()).
+%% [{"area-1", meta}]
+%% '''
+-spec joined_groups(Scope :: atom(), Pid :: pid()) -> [{GroupName :: term(), Meta :: term()}].
+joined_groups(Scope, Pid) ->
+    syn_pg:groups(Scope, Pid).
+
+%% @doc Returns every member of every group in the specified Scope, as `{GroupName, Pid, Meta}' tuples.
+%%
+%% The entries are returned in no particular order. This copies all the group data the node holds for the Scope, so
+%% it can be expensive on a large Scope.
+%%
+%% <h2>Examples</h2>
+%% <h3>Elixir</h3>
+%% ```
+%% iex> :syn.join(:users, "area-1", self(), :meta)
+%% :ok
+%% iex> :syn.group_entries(:users)
+%% [{"area-1", #PID<0.105.0>, :meta}]
+%% '''
+%% <h3>Erlang</h3>
+%% ```
+%% 1> syn:join(users, "area-1", self(), meta).
+%% ok
+%% 2> syn:group_entries(users).
+%% [{"area-1", <0.69.0>, meta}]
+%% '''
+-spec group_entries(Scope :: atom()) -> [{GroupName :: term(), Pid :: pid(), Meta :: term()}].
+group_entries(Scope) ->
+    syn_pg:entries(Scope).
 
 %% @doc Publish a message to all group members in the specified Scope.
 %%

@@ -34,7 +34,8 @@
 %% tests
 -export([
     one_node_strict_mode/1,
-    one_node_group_names_when_distribution_starts/1
+    one_node_group_names_when_distribution_starts/1,
+    one_node_joined_groups_and_group_entries/1
 ]).
 -export([
     two_nodes_member_count/1,
@@ -115,7 +116,8 @@ groups() ->
     [
         {one_node_pg, [shuffle], [
             one_node_strict_mode,
-            one_node_group_names_when_distribution_starts
+            one_node_group_names_when_distribution_starts,
+            one_node_joined_groups_and_group_entries
         ]},
         {two_nodes_pg, [shuffle], [
             two_nodes_member_count,
@@ -254,6 +256,46 @@ one_node_strict_mode(_Config) ->
     ok = syn:join(scope, "strict", Self),
     [{Self, undefined}] = syn:members(scope, "strict"),
     ok = syn:leave(scope, "strict", Self).
+
+one_node_joined_groups_and_group_entries(_Config) ->
+    %% joined_groups/2 returns the groups a process is in, with its metadata in each. group_entries/1 returns every
+    %% member of every group in the Scope. Both must handle tricky group names correctly: names that are == but not
+    %% =:= (1 and 1.0), and names that a match spec would read as a pattern ('_', '$1', maps).
+
+    ok = syn:start(),
+    ok = syn:add_node_to_scopes([scope, scope_other]),
+    Pid = syn_test_suite_helper:start_process(),
+    PidOther = syn_test_suite_helper:start_process(),
+    {'EXIT', {{invalid_scope, scope_unknown}, _}} = (catch syn:joined_groups(scope_unknown, Pid)),
+    {'EXIT', {{invalid_scope, scope_unknown}, _}} = (catch syn:group_entries(scope_unknown)),
+    [] = syn:joined_groups(scope, Pid),
+    [] = syn:group_entries(scope),
+
+    Groups = [{<<"my group">>, meta}, {1, integer}, {1.0, float}, {'_', underscore}, {'$1', variable},
+        {{'_', a}, tuple}, {#{a => 1}, map}, {#{a => 1, b => 2}, superset_map}, {['$$', 2.0], list}],
+    [ok = syn:join(scope, GroupName, Pid, Meta) || {GroupName, Meta} <- Groups],
+    ok = syn:join(scope, <<"my group">>, PidOther, other),
+    ok = syn:join(scope_other, <<"other scope">>, Pid, other),
+    true = lists:sort(Groups) =:= lists:sort(syn:joined_groups(scope, Pid)),
+    [{<<"my group">>, other}] = syn:joined_groups(scope, PidOther),
+    [{<<"other scope">>, other}] = syn:joined_groups(scope_other, Pid),
+    true = lists:sort([{<<"my group">>, PidOther, other} | [{GroupName, Pid, Meta} || {GroupName, Meta} <- Groups]])
+        =:= lists:sort(syn:group_entries(scope)),
+    [{<<"other scope">>, Pid, other}] = syn:group_entries(scope_other),
+
+    %% joining again replaces the metadata, and leaving a group removes it from the results
+    ok = syn:join(scope, 1, Pid, new_integer),
+    ok = syn:leave(scope, 1.0, Pid),
+    ok = syn:leave(scope, '_', Pid),
+    Groups1 = [{1, new_integer} | Groups -- [{1, integer}, {1.0, float}, {'_', underscore}]],
+    true = lists:sort(Groups1) =:= lists:sort(syn:joined_groups(scope, Pid)),
+    true = lists:sort([{<<"my group">>, PidOther, other} | [{GroupName, Pid, Meta} || {GroupName, Meta} <- Groups1]])
+        =:= lists:sort(syn:group_entries(scope)),
+
+    %% once Syn has processed a process's exit, the process is in no group
+    syn_test_suite_helper:kill_process(Pid),
+    syn_test_suite_helper:assert_wait([], fun() -> syn:joined_groups(scope, Pid) end),
+    [{<<"my group">>, PidOther, other}] = syn:group_entries(scope).
 
 one_node_group_names_when_distribution_starts(_Config) ->
     %% A node that starts without a name takes one when distribution starts, and the pids, references and ports

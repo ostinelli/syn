@@ -46,7 +46,9 @@
     one_node_add_scopes_concurrently/1,
     one_node_add_scope_saves_running_scopes/1,
     one_node_repeated_restart/1,
-    one_node_scope_stop_stops_sender/1
+    one_node_scope_stop_stops_sender/1,
+    one_node_registered_names/1,
+    one_node_registry_select/1
 ]).
 -export([
     three_nodes_discover/1,
@@ -139,7 +141,9 @@ groups() ->
             one_node_add_scopes_concurrently,
             one_node_add_scope_saves_running_scopes,
             one_node_repeated_restart,
-            one_node_scope_stop_stops_sender
+            one_node_scope_stop_stops_sender,
+            one_node_registered_names,
+            one_node_registry_select
         ]},
         {three_nodes_registry, [shuffle], [
             three_nodes_discover,
@@ -794,6 +798,93 @@ one_node_scope_stop_stops_sender(_Config) ->
     MRef = monitor(process, SenderPid),
     ok = gen_server:stop(ScopePid),
     receive {'DOWN', MRef, process, SenderPid, normal} -> ok after 5000 -> ct:fail(sender_still_alive) end.
+
+one_node_registered_names(_Config) ->
+    %% registered_names/2 returns the names a process is registered with, and the metadata of each. It must handle
+    %% tricky names correctly: names that are == but not =:= (1 and 1.0), and names that a match spec would read as a
+    %% pattern ('_', '$1', maps).
+
+    ok = syn:start(),
+    ok = syn:add_node_to_scopes([scope, scope_other]),
+    Pid = syn_test_suite_helper:start_process(),
+    PidOther = syn_test_suite_helper:start_process(),
+    {'EXIT', {{invalid_scope, scope_unknown}, _}} = (catch syn:registered_names(scope_unknown, Pid)),
+    [] = syn:registered_names(scope, Pid),
+
+    Names = [{<<"my proc">>, meta}, {1, integer}, {1.0, float}, {'_', underscore}, {'$1', variable},
+        {{'_', a}, tuple}, {#{a => 1}, map}, {#{a => 1, b => 2}, superset_map}, {['$$', 2.0], list}],
+    [ok = syn:register(scope, Name, Pid, Meta) || {Name, Meta} <- Names],
+    ok = syn:register(scope, <<"other proc">>, PidOther, other),
+    ok = syn:register(scope_other, <<"other scope">>, Pid, other),
+    true = lists:sort(Names) =:= lists:sort(syn:registered_names(scope, Pid)),
+    [{<<"other proc">>, other}] = syn:registered_names(scope, PidOther),
+    [{<<"other scope">>, other}] = syn:registered_names(scope_other, Pid),
+
+    %% registering again replaces the metadata, and unregistering removes the name from the result
+    ok = syn:register(scope, 1, Pid, new_integer),
+    ok = syn:unregister(scope, 1.0),
+    ok = syn:unregister(scope, '_'),
+    true = lists:sort([{1, new_integer} | Names -- [{1, integer}, {1.0, float}, {'_', underscore}]])
+        =:= lists:sort(syn:registered_names(scope, Pid)),
+
+    %% a dead process has no names, even before Syn has processed its exit: the scope process is suspended so that
+    %% it can't process the exit before the check
+    ok = sys:suspend(syn_registry_scope),
+    syn_test_suite_helper:kill_process(Pid),
+    false = is_process_alive(Pid),
+    true = syn:registry_count(scope) > 1,
+    [] = syn:registered_names(scope, Pid),
+    ok = sys:resume(syn_registry_scope),
+    syn_test_suite_helper:assert_wait(1, fun() -> syn:registry_count(scope) end),
+    [] = syn:registered_names(scope, Pid),
+    [{<<"other proc">>, other}] = syn:registered_names(scope, PidOther).
+
+one_node_registry_select(_Config) ->
+    %% registry_select/2 and registry_select_count/2 run a match spec written for {Name, Pid, Meta} tuples.
+
+    ok = syn:start(),
+    ok = syn:add_node_to_scopes([scope, scope_other]),
+    Pid = syn_test_suite_helper:start_process(),
+    PidOther = syn_test_suite_helper:start_process(),
+    All = [{{'$1', '$2', '$3'}, [], [{{'$1', '$2', '$3'}}]}],
+    {'EXIT', {{invalid_scope, scope_unknown}, _}} = (catch syn:registry_select(scope_unknown, All)),
+    {'EXIT', {{invalid_scope, scope_unknown}, _}} = (catch syn:registry_select_count(scope_unknown, All)),
+    [] = syn:registry_select(scope, All),
+    0 = syn:registry_select_count(scope, [{{'_', '_', '_'}, [], [true]}]),
+
+    ok = syn:register(scope, "one", Pid, {1, atom}),
+    ok = syn:register(scope, "two", Pid, {2, atom}),
+    ok = syn:register(scope, "three", PidOther, #{a => "a", b => "b"}),
+    ok = syn:register(scope, '_', PidOther, underscore),
+    ok = syn:register(scope_other, "other scope", Pid, {1, atom}),
+
+    true = lists:sort([{"one", Pid, {1, atom}}, {"two", Pid, {2, atom}}, {"three", PidOther, #{a => "a", b => "b"}},
+        {'_', PidOther, underscore}]) =:= lists:sort(syn:registry_select(scope, All)),
+    4 = syn:registry_select_count(scope, [{{'_', '_', '_'}, [], [true]}]),
+    %% select by name, by pid and by metadata
+    [{Pid, {1, atom}}] = syn:registry_select(scope, [{{"one", '$1', '$2'}, [], [{{'$1', '$2'}}]}]),
+    ["one", "two"] = lists:sort(syn:registry_select(scope, [{{'$1', Pid, '_'}, [], ['$1']}])),
+    ["three"] = syn:registry_select(scope, [{{'$1', '_', #{b => "b"}}, [], ['$1']}]),
+    [] = syn:registry_select(scope, [{{'$1', '_', {1.0, '_'}}, [], ['$1']}]),
+    %% with guards, and with more than one clause
+    ["two"] = syn:registry_select(scope, [{{'$1', '_', {'$2', atom}}, [{'>', '$2', 1}], ['$1']}]),
+    1 = syn:registry_select_count(scope, [{{'_', '_', {'$1', atom}}, [{'>', '$1', 1}], [true]}]),
+    2 = syn:registry_select_count(scope, [{{"one", '_', '_'}, [], [true]}, {{"three", '_', '_'}, [], [true]}]),
+    %% a name like '_' would be a wildcard in the head, so it is compared in a guard instead
+    [underscore] = syn:registry_select(scope, [{{'$1', '_', '$2'}, [{'=:=', '$1', {const, '_'}}], ['$2']}]),
+    1 = syn:registry_select_count(scope, [{{'$1', '_', '_'}, [{'=:=', '$1', {const, '_'}}], [true]}]),
+    %% '$_' is Syn's internal row, and the name is its first element
+    ["one"] = syn:registry_select(scope, [{{"one", '_', '_'}, [], [{element, 1, '$_'}]}]),
+
+    %% anything that is not a list of clauses with a {Name, Pid, Meta} head is rejected
+    lists:foreach(fun(MatchSpec) ->
+        {'EXIT', {{invalid_match_spec, MatchSpec}, _}} = (catch syn:registry_select(scope, MatchSpec)),
+        {'EXIT', {{invalid_match_spec, MatchSpec}, _}} = (catch syn:registry_select_count(scope, MatchSpec))
+    end, [[{'_', [], ['$_']}], [{{'_', '_'}, [], [true]}], [{{'_', '_', '_', '_'}, [], [true]}], not_a_list,
+        [{{'_', '_', '_'}, [], [true]} | improper], [{{'_', '_', '_'}, [], [true]}, not_a_clause]]),
+    %% other mistakes in a match spec are reported by ETS
+    {'EXIT', {badarg, _}} = (catch syn:registry_select(scope, [{{'_', '_', '_'}, [{not_a_guard}], [true]}])),
+    ok.
 
 three_nodes_discover(Config) ->
     %% get slaves

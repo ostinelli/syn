@@ -35,6 +35,8 @@
 -export([update/3]).
 -export([unregister/2]).
 -export([count/1, count/2]).
+-export([names/2]).
+-export([select/2, select_count/2]).
 
 %% syn_gen_scope callbacks
 -export([
@@ -202,6 +204,54 @@ count(Scope, Node) ->
                 [true]
             }])
     end.
+
+-spec names(Scope :: atom(), Pid :: pid()) -> [{Name :: term(), Meta :: term()}].
+names(Scope, Pid) when is_pid(Pid) ->
+    case syn_backbone:get_table_name(syn_registry_by_pid, Scope) of
+        undefined ->
+            error({invalid_scope, Scope});
+
+        TableByPid ->
+            %% like lookup/2, don't return anything for a dead local process, even if its 'DOWN' is still pending
+            case node(Pid) =:= node() andalso not is_process_alive(Pid) of
+                true ->
+                    [];
+
+                false ->
+                    [
+                        {syn_backbone:term_of_exact_key(NameKey), Meta} ||
+                        {{_, NameKey}, Meta, _, _, _} <- find_registry_entries_by_pid(Pid, TableByPid)
+                    ]
+            end
+    end.
+
+-spec select(Scope :: atom(), MatchSpec :: ets:match_spec()) -> [term()].
+select(Scope, MatchSpec) ->
+    case syn_backbone:get_table_name(syn_registry_by_name, Scope) of
+        undefined -> error({invalid_scope, Scope});
+        TableByName -> ets:select(TableByName, table_match_spec(MatchSpec))
+    end.
+
+-spec select_count(Scope :: atom(), MatchSpec :: ets:match_spec()) -> non_neg_integer().
+select_count(Scope, MatchSpec) ->
+    case syn_backbone:get_table_name(syn_registry_by_name, Scope) of
+        undefined -> error({invalid_scope, Scope});
+        TableByName -> ets:select_count(TableByName, table_match_spec(MatchSpec))
+    end.
+
+%% Converts a match spec written for {Name, Pid, Meta} into one for the rows of the table by name.
+%% The rows start with those three fields, so callers don't need to know about the others.
+-spec table_match_spec(MatchSpec :: ets:match_spec()) -> ets:match_spec().
+table_match_spec(MatchSpec) ->
+    table_match_spec(MatchSpec, MatchSpec).
+
+-spec table_match_spec(Clauses :: term(), MatchSpec :: term()) -> ets:match_spec().
+table_match_spec([{{Name, Pid, Meta}, Guards, Body} | Clauses], MatchSpec) ->
+    [{{Name, Pid, Meta, '_', '_', '_'}, Guards, Body} | table_match_spec(Clauses, MatchSpec)];
+table_match_spec([], _MatchSpec) ->
+    [];
+table_match_spec(_, MatchSpec) ->
+    error({invalid_match_spec, MatchSpec}).
 
 %% ===================================================================
 %% Callbacks

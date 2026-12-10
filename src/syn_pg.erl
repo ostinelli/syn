@@ -41,6 +41,8 @@
 -export([is_local_member/3]).
 -export([count/1, count/2]).
 -export([group_names/1, group_names/2]).
+-export([groups/2]).
+-export([entries/1]).
 -export([publish/3]).
 -export([local_publish/3]).
 -export([multi_call/4, multi_call_reply/2]).
@@ -250,6 +252,31 @@ group_keys(Scope, {NodeParam, Guards}) ->
                 ['$1']
             }]),
             lists:usort(DuplicatedGroupKeys)
+    end.
+
+-spec groups(Scope :: atom(), Pid :: pid()) -> [{GroupName :: term(), Meta :: term()}].
+groups(Scope, Pid) when is_pid(Pid) ->
+    case syn_backbone:get_table_name(syn_pg_by_pid, Scope) of
+        undefined ->
+            error({invalid_scope, Scope});
+
+        TableByPid ->
+            [{group_name(GroupKey), Meta} || {{_, GroupKey}, Meta, _, _, _} <- find_pg_entries_by_pid(Pid, TableByPid)]
+    end.
+
+-spec entries(Scope :: atom()) -> [{GroupName :: term(), Pid :: pid(), Meta :: term()}].
+entries(Scope) ->
+    case syn_backbone:get_table_name(syn_pg_by_name, Scope) of
+        undefined ->
+            error({invalid_scope, Scope});
+
+        TableByName ->
+            KeyTuples = ets:select(TableByName, [{
+                {{'$1', '$2'}, '$3', '_', '_', '_'},
+                [],
+                [{{'$1', '$2', '$3'}}]
+            }]),
+            [{group_name(GroupKey), Pid, Meta} || {GroupKey, Pid, Meta} <- KeyTuples]
     end.
 
 -spec publish(Scope :: atom(), GroupName :: term(), Message :: term()) -> {ok, RecipientCount :: non_neg_integer()}.
