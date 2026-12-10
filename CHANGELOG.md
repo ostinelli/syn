@@ -3,10 +3,10 @@
 ## 3.7.0 (2026-12-10)
 
 ### Upgrading
-Nodes running this version and nodes running 3.6.0 sync with each other. Until every node of a Scope runs this
-version, don't give `register/4` or `join/4` metadata that is a function or a tuple tagged `'$syn_meta'`. Called on
-a 3.6.0 node, they still take a function for an update function. Called on this version for a process that runs on a
-3.6.0 node, they store such metadata as `{'$syn_meta', Meta}`, and every node of the Scope returns it that way.
+Nodes running 3.7.0 and nodes running 3.6.0 sync with each other.
+
+If you store functions as metadata, wait until every node runs 3.7.0. Until then, a function given to `register/4`
+or `join/4` can still be called instead of stored, or come back wrapped as `{'$syn_meta', Fun}`.
 
 ### Added
 * `registered_names/2` and `joined_groups/2` return the names and the groups of a process, with their metadata.
