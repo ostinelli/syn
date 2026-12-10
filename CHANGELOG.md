@@ -3,8 +3,6 @@
 ## 3.7.0 (2026-12-10)
 
 ### Upgrading
-Nodes running 3.7.0 and nodes running 3.6.0 sync with each other.
-
 If you store functions as metadata, wait until every node runs 3.7.0. Until then, a function given to `register/4`
 or `join/4` can still be called instead of stored, or come back wrapped as `{'$syn_meta', Fun}`.
 
