@@ -36,6 +36,7 @@
 -export([is_exact_term/1]).
 -export([exact_key/1, term_of_exact_key/1]).
 -export([node_match/2]).
+-export([meta_to_call/1, meta_or_update_of_call/1]).
 
 %% gen_server callbacks
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, code_change/3]).
@@ -189,6 +190,26 @@ node_match(Node, Variable) ->
         true -> {Node, []};
         false -> {Variable, [{'=:=', Variable, {const, Node}}]}
     end.
+
+%% ----------------------------------------------------------------------------------------------------------
+%% Metadata in register and join calls
+%% ----------------------------------------------------------------------------------------------------------
+%% register/4 and update_registry/3 send the same call to the Scope process, and so do join/4 and update_member/4.
+%% In that call, a function means "update the metadata with this function". So that a function can still be stored
+%% as metadata, register/4 and join/4 wrap it in a tuple tagged '$syn_meta'. They also wrap metadata that already is
+%% such a tuple, so that it isn't unwrapped by mistake. Any other metadata is sent as before.
+%%
+%% A node running an earlier version of Syn stores a wrapped function as the tuple itself. Before this change, it
+%% called the function instead of storing it.
+-spec meta_to_call(Meta :: term()) -> CallMeta :: term().
+meta_to_call(Meta) when is_function(Meta) -> {'$syn_meta', Meta};
+meta_to_call({'$syn_meta', _} = Meta) -> {'$syn_meta', Meta};
+meta_to_call(Meta) -> Meta.
+
+-spec meta_or_update_of_call(CallMeta :: term()) -> {meta, Meta :: term()} | {update, Fun :: function()}.
+meta_or_update_of_call(Fun) when is_function(Fun) -> {update, Fun};
+meta_or_update_of_call({'$syn_meta', Meta}) -> {meta, Meta};
+meta_or_update_of_call(Meta) -> {meta, Meta}.
 
 -spec is_exact_tuple(tuple(), non_neg_integer()) -> boolean().
 is_exact_tuple(_Tuple, 0) -> true;

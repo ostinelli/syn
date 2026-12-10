@@ -48,7 +48,8 @@
     one_node_repeated_restart/1,
     one_node_scope_stop_stops_sender/1,
     one_node_registered_names/1,
-    one_node_registry_select/1
+    one_node_registry_select/1,
+    one_node_function_as_meta/1
 ]).
 -export([
     three_nodes_discover/1,
@@ -61,6 +62,7 @@
     three_nodes_scope_event_handler/1,
     three_nodes_scope_event_handler_conflict_resolution/1,
     three_nodes_update/1,
+    three_nodes_function_as_meta/1,
     three_nodes_ack_sync_reconciles_registry_snapshot/1,
     three_nodes_ack_sync_ordered_delivery/1,
     three_nodes_ack_sync_reconciles_large_snapshot/1,
@@ -143,7 +145,8 @@ groups() ->
             one_node_repeated_restart,
             one_node_scope_stop_stops_sender,
             one_node_registered_names,
-            one_node_registry_select
+            one_node_registry_select,
+            one_node_function_as_meta
         ]},
         {three_nodes_registry, [shuffle], [
             three_nodes_discover,
@@ -156,6 +159,7 @@ groups() ->
             three_nodes_scope_event_handler,
             three_nodes_scope_event_handler_conflict_resolution,
             three_nodes_update,
+            three_nodes_function_as_meta,
             three_nodes_ack_sync_reconciles_registry_snapshot,
             three_nodes_ack_sync_ordered_delivery,
             three_nodes_ack_sync_reconciles_large_snapshot,
@@ -885,6 +889,72 @@ one_node_registry_select(_Config) ->
     %% other mistakes in a match spec are reported by ETS
     {'EXIT', {badarg, _}} = (catch syn:registry_select(scope, [{{'_', '_', '_'}, [{not_a_guard}], [true]}])),
     ok.
+
+one_node_function_as_meta(_Config) ->
+    %% A function given to register/4 is metadata like any other term, whatever its arity. Only update_registry/3
+    %% calls a function to compute the metadata.
+    ok = syn:start(),
+    ok = syn:add_node_to_scopes([scope]),
+    Pid = syn_test_suite_helper:start_process(),
+    Funs = [fun() -> zero end, fun(_) -> one end, fun(_, _) -> two end, fun lists:sort/1],
+    lists:foreach(fun(Fun) ->
+        ok = syn:register(scope, "name", Pid, Fun),
+        {Pid, Fun} = syn:lookup(scope, "name"),
+        [{"name", Fun}] = syn:registered_names(scope, Pid),
+        %% registering the same function again changes nothing
+        ok = syn:register(scope, "name", Pid, Fun)
+    end, Funs),
+
+    %% update_registry/3 calls its function, and can store a function too
+    Stored = fun(_) -> stored end,
+    {ok, {Pid, Stored}} = syn:update_registry(scope, "name", fun(_, _) -> Stored end),
+    {Pid, Stored} = syn:lookup(scope, "name"),
+    {ok, {Pid, 2}} = syn:update_registry(scope, "name", fun(_, _) -> 2 end),
+    {error, undefined} = syn:update_registry(scope, "unknown", fun(_, _) -> 3 end),
+
+    %% metadata that looks like what Syn wraps a function in stays as it is
+    lists:foreach(fun(Meta) ->
+        ok = syn:register(scope, "name", Pid, Meta),
+        {Pid, Meta} = syn:lookup(scope, "name")
+    end, [{'$syn_meta', Stored}, {'$syn_meta', value}, {'$syn_meta', {'$syn_meta', Stored}}]),
+
+    %% the same for groups
+    lists:foreach(fun(Fun) ->
+        ok = syn:join(scope, "group", Pid, Fun),
+        [{Pid, Fun}] = syn:members(scope, "group")
+    end, Funs),
+    {ok, {Pid, 1}} = syn:update_member(scope, "group", Pid, fun(_) -> 1 end),
+    ok = syn:join(scope, "group", Pid, {'$syn_meta', Stored}),
+    [{Pid, {'$syn_meta', Stored}}] = syn:members(scope, "group"),
+    {error, undefined} = syn:update_member(scope, "other group", Pid, fun(_) -> 1 end).
+
+three_nodes_function_as_meta(Config) ->
+    %% A function given as metadata for a process of another node is metadata there too, and update functions
+    %% sent to another node are still called.
+    SlaveNode1 = proplists:get_value(syn_slave_1, Config),
+    SlaveNode2 = proplists:get_value(syn_slave_2, Config),
+    ok = syn:start(),
+    ok = rpc:call(SlaveNode1, syn, start, []),
+    ok = rpc:call(SlaveNode2, syn, start, []),
+    ok = syn:add_node_to_scopes([scope_all]),
+    ok = rpc:call(SlaveNode1, syn, add_node_to_scopes, [[scope_all]]),
+    ok = rpc:call(SlaveNode2, syn, add_node_to_scopes, [[scope_all]]),
+    syn_test_suite_helper:assert_scope_subcluster(registry, node(), scope_all, [SlaveNode1, SlaveNode2]),
+    syn_test_suite_helper:assert_scope_subcluster(pg, node(), scope_all, [SlaveNode1, SlaveNode2]),
+    PidOn1 = syn_test_suite_helper:start_process(SlaveNode1),
+
+    Fun = fun lists:sort/1,
+    ok = syn:register(scope_all, "remote", PidOn1, Fun),
+    {PidOn1, Fun} = syn:lookup(scope_all, "remote"),
+    syn_test_suite_helper:assert_wait({PidOn1, Fun}, fun() -> rpc:call(SlaveNode2, syn, lookup, [scope_all, "remote"]) end),
+    {ok, {PidOn1, 7}} = syn:update_registry(scope_all, "remote", fun(_, _) -> 7 end),
+    syn_test_suite_helper:assert_wait({PidOn1, 7}, fun() -> rpc:call(SlaveNode1, syn, lookup, [scope_all, "remote"]) end),
+
+    ok = syn:join(scope_all, "group", PidOn1, Fun),
+    [{PidOn1, Fun}] = syn:members(scope_all, "group"),
+    syn_test_suite_helper:assert_wait([{PidOn1, Fun}], fun() -> rpc:call(SlaveNode2, syn, members, [scope_all, "group"]) end),
+    {ok, {PidOn1, 8}} = syn:update_member(scope_all, "group", PidOn1, fun(_) -> 8 end),
+    syn_test_suite_helper:assert_wait([{PidOn1, 8}], fun() -> rpc:call(SlaveNode1, syn, members, [scope_all, "group"]) end).
 
 three_nodes_discover(Config) ->
     %% get slaves

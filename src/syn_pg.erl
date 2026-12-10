@@ -172,7 +172,7 @@ is_local_member(Scope, GroupName, Pid) ->
 
 -spec join(Scope :: atom(), GroupName :: term(), Pid :: pid(), Meta :: term()) -> ok | {error, Reason :: term()}.
 join(Scope, GroupName, Pid, Meta) ->
-    case join_or_update(Scope, GroupName, Pid, Meta) of
+    case join_or_update(Scope, GroupName, Pid, syn_backbone:meta_to_call(Meta)) of
         {ok, _} -> ok;
         {error, Reason} -> {error, Reason}
     end.
@@ -530,21 +530,21 @@ join_or_update_on_node(RequesterNode, GroupName, Pid, MetaOrFun, #state{
 } = State) ->
     case is_process_alive(Pid) of
         true ->
-            case find_pg_entry_by_name_and_pid(GroupName, Pid, TableByName) of
-                undefined when is_function(MetaOrFun) ->
+            case {syn_backbone:meta_or_update_of_call(MetaOrFun), find_pg_entry_by_name_and_pid(GroupName, Pid, TableByName)} of
+                {{update, _}, undefined} ->
                     {error, undefined};
 
-                undefined ->
+                {{meta, Meta}, undefined} ->
                     %% add
                     MRef = case find_monitor_for_pid(Pid, TableByPid) of
                         undefined -> erlang:monitor(process, Pid);  %% process is not monitored yet, create
                         MRef0 -> MRef0
                     end,
-                    do_join_on_node(GroupName, Pid, undefined, MetaOrFun, MRef, normal, RequesterNode, on_process_joined, State);
+                    do_join_on_node(GroupName, Pid, undefined, Meta, MRef, normal, RequesterNode, on_process_joined, State);
 
-                {{_, _}, TableMeta, TableTime, MRef, _} when is_function(MetaOrFun) ->
+                {{update, Fun}, {{_, _}, TableMeta, TableTime, MRef, _}} ->
                     %% update with fun
-                    try MetaOrFun(TableMeta) of
+                    try Fun(TableMeta) of
                         Meta when Meta =:= TableMeta ->
                             {noop, TableMeta, TableTime};
 
@@ -559,13 +559,13 @@ join_or_update_on_node(RequesterNode, GroupName, Pid, MetaOrFun, #state{
                         {raise, Class, Reason, Stacktrace}
                     end;
 
-                {{_, _}, MetaOrFun, TableTime, _, _} ->
+                {{meta, Meta}, {{_, _}, Meta, TableTime, _, _}} ->
                     %% re-joined with same meta
-                    {noop, MetaOrFun, TableTime};
+                    {noop, Meta, TableTime};
 
-                {{_, _}, TableMeta, _, MRef, _} ->
+                {{meta, Meta}, {{_, _}, TableMeta, _, MRef, _}} ->
                     %% re-joined with different meta
-                    do_join_on_node(GroupName, Pid, TableMeta, MetaOrFun, MRef, normal, RequesterNode, on_group_process_updated, State)
+                    do_join_on_node(GroupName, Pid, TableMeta, Meta, MRef, normal, RequesterNode, on_group_process_updated, State)
             end;
 
         false ->

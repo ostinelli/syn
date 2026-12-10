@@ -109,7 +109,7 @@ lookup(Scope, Name) ->
 
 -spec register(Scope :: atom(), Name :: term(), Pid :: pid(), Meta :: term()) -> ok | {error, Reason :: term()}.
 register(Scope, Name, Pid, Meta) ->
-    case register_or_update(Scope, Name, Pid, Meta) of
+    case register_or_update(Scope, Name, Pid, syn_backbone:meta_to_call(Meta)) of
         {ok, _} -> ok;
         {error, Reason} -> {error, Reason}
     end.
@@ -522,21 +522,21 @@ register_or_update_on_node(RequesterNode, Name, Pid, MetaOrFun, #state{
 } = State) ->
     case is_process_alive(Pid) of
         true ->
-            case find_registry_entry_by_name(Name, TableByName) of
-                undefined when is_function(MetaOrFun) ->
+            case {syn_backbone:meta_or_update_of_call(MetaOrFun), find_registry_entry_by_name(Name, TableByName)} of
+                {{update, _}, undefined} ->
                     {error, undefined};
 
-                undefined ->
+                {{meta, Meta}, undefined} ->
                     %% available
                     MRef = case find_monitor_for_pid(Pid, TableByPid) of
                         undefined -> erlang:monitor(process, Pid);  %% process is not monitored yet, add
                         MRef0 -> MRef0
                     end,
-                    do_register_on_node(Name, Pid, MetaOrFun, MRef, RequesterNode, State);
+                    do_register_on_node(Name, Pid, Meta, MRef, RequesterNode, State);
 
-                {Name, Pid, TableMeta, TableTime, MRef, _} when is_function(MetaOrFun) ->
+                {{update, Fun}, {Name, Pid, TableMeta, TableTime, MRef, _}} ->
                     %% update with fun
-                    try MetaOrFun(Pid, TableMeta) of
+                    try Fun(Pid, TableMeta) of
                         Meta when Meta =:= TableMeta ->
                             {noop, TableMeta, TableTime};
 
@@ -551,13 +551,13 @@ register_or_update_on_node(RequesterNode, Name, Pid, MetaOrFun, #state{
                         {raise, Class, Reason, Stacktrace}
                     end;
 
-                {Name, Pid, MetaOrFun, TableTime, _, _} ->
+                {{meta, Meta}, {Name, Pid, Meta, TableTime, _, _}} ->
                     %% same pid, same meta
-                    {noop, MetaOrFun, TableTime};
+                    {noop, Meta, TableTime};
 
-                {Name, Pid, _, _, MRef, _} ->
+                {{meta, Meta}, {Name, Pid, _, _, MRef, _}} ->
                     %% same pid, different meta
-                    do_register_on_node(Name, Pid, MetaOrFun, MRef, RequesterNode, State);
+                    do_register_on_node(Name, Pid, Meta, MRef, RequesterNode, State);
 
                 _ ->
                     {error, taken}
