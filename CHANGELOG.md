@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.7.0 (2026-12-10)
 
 ### Upgrading
 Nodes running this version and nodes running 3.6.0 sync with each other. Until every node of a Scope runs this
