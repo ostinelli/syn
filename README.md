@@ -17,6 +17,8 @@ Syn is a replacement for Erlang/OTP
 
 [[Documentation](https://hexdocs.pm/syn/)]
 
+Coming from Elixir's `Registry`? Read [this guide](REGISTRY.md).
+
 ## Introduction
 
 ### What is a Process Registry?

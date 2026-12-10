@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Upgrading
+Nodes running this version and nodes running 3.6.0 sync with each other. Until every node of a Scope runs this
+version, don't give `register/4` or `join/4` metadata that is a function or a tuple tagged `'$syn_meta'`. Called on
+a 3.6.0 node, they still take a function for an update function. Called on this version for a process that runs on a
+3.6.0 node, they store such metadata as `{'$syn_meta', Meta}`, and every node of the Scope returns it that way.
+
+### Added
+* `registered_names/2` and `joined_groups/2` return the names and the groups of a process, with their metadata.
+* `registry_select/2` and `registry_select_count/2` run a match specification over the `{Name, Pid, Meta}` entries of
+  a Scope's registry.
+* `group_entries/1` returns every member of every group of a Scope, as `{GroupName, Pid, Meta}` tuples.
+* A guide for Elixir users coming from `Registry`.
+
+### Fixed
+* `register/4` and `join/4` took a function given as metadata for an update function, and called it instead of
+  storing it.
+
 ## 3.6.0 (2026-12-08)
 
 ### Upgrading
